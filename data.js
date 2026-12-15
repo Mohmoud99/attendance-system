@@ -11,10 +11,10 @@ export const seedData = {
     lastComputedDay: 8     // آخر يوم محسوب؛ الأيام اللي بعده بتتكتب «لسه» ومش غياب
   },
   employees: [
-    { id: 'e1', name: 'أحمد علي',   start: '09:00', end: '17:00', salary: 6000, graceMin: 0 },
-    { id: 'e2', name: 'منى سعيد',   start: '08:30', end: '16:30', salary: 5500, graceMin: 0 },
-    { id: 'e3', name: 'كريم فتحي',  start: '10:00', end: '18:00', salary: 7000, graceMin: 0 },
-    { id: 'e4', name: 'محمد حسن',   start: '09:00', end: '17:00', salary: 5000, graceMin: 0 }
+    { id: 'e1', name: 'أحمد علي',   start: '09:00', end: '17:00', salary: 6000, graceMin: 0, annualDays: 21, casualDays: 7 },
+    { id: 'e2', name: 'منى سعيد',   start: '08:30', end: '16:30', salary: 5500, graceMin: 0, annualDays: 21, casualDays: 7 },
+    { id: 'e3', name: 'كريم فتحي',  start: '10:00', end: '18:00', salary: 7000, graceMin: 0, annualDays: 21, casualDays: 7 },
+    { id: 'e4', name: 'محمد حسن',   start: '09:00', end: '17:00', salary: 5000, graceMin: 0, annualDays: 21, casualDays: 7 }
   ],
   punches: [
     { employeeId: 'e1', date: '2026-12-01', in: '09:02', out: '17:10', note: '' },
