@@ -256,15 +256,15 @@ export function leaveBalance(emp, data, year) {
     if (isInertLeave(data, l)) continue;
     counts[l.type] = (counts[l.type] || 0) + 1;
   }
-  const pack = (entitled, used) => ({
-    entitled: Number(entitled) || 0,
-    used,
-    remaining: (Number(entitled) || 0) - used
-  });
+  const pack = (entitled, carried, used) => {
+    const base = Number(entitled) || 0;
+    const add = Number(carried) || 0;
+    return { entitled: base, carried: add, total: base + add, used, remaining: base + add - used };
+  };
   return {
     year: Number(year),
-    annual: pack(emp.annualDays, counts['سنوية'] || 0),
-    casual: pack(emp.casualDays, counts['عارضة'] || 0),
+    annual: pack(emp.annualDays, emp.carriedAnnual, counts['سنوية'] || 0),
+    casual: pack(emp.casualDays, emp.carriedCasual, counts['عارضة'] || 0),
     sick: counts['مرضية'] || 0,
     unpaid: counts['بدون أجر'] || 0
   };
@@ -275,4 +275,55 @@ export const WEEK_ORDER = [6, 0, 1, 2, 3, 4, 5];
 
 export function calendarOffset(isoFirstDay) {
   return (weekdayOf(isoFirstDay) + 1) % 7;
+}
+
+// نمط الغياب في الشهر: كام يوم، وفي أنهي يوم في الأسبوع بيتكرر.
+// «متكرر» لو 3 غيابات في الشهر أو نفس اليوم من الأسبوع اتكرر مرتين.
+export function absencePattern(data, emp, month) {
+  const s = data.settings;
+  const total = daysInMonthOf(month);
+  const byDow = {};
+  let count = 0;
+  const dates = [];
+
+  for (let d = 1; d <= total; d++) {
+    const iso = isoDate(month, d);
+    const punch = data.punches.find((p) => p.employeeId === emp.id && p.date === iso);
+    const leave = data.leaves.find((l) => l.employeeId === emp.id && l.date === iso);
+    const info = dayInfo(emp, iso, punch, leave, s);
+    if (info.kind !== 'absent') continue;
+    count++;
+    dates.push(iso);
+    const w = weekdayOf(iso);
+    byDow[w] = (byDow[w] || 0) + 1;
+  }
+
+  const worst = Object.entries(byDow).sort((a, b) => b[1] - a[1])[0];
+  const worstDow = worst ? Number(worst[0]) : null;
+  const worstCount = worst ? worst[1] : 0;
+
+  return {
+    total: count,
+    dates,
+    byWeekday: byDow,
+    worstDow,
+    worstCount,
+    worstName: worstDow === null ? '' : WEEKDAYS_AR[worstDow],
+    repeat: count >= 3 || worstCount >= 2
+  };
+}
+
+// ترحيل رصيد سنة لسنة: المتبقي من السنة اللي فاتت بحد أقصى (6 أيام افتراضيًا
+// حسب قاعدة وزارة العمل)، ومش بنرحّل حاجة لو مفيش بيانات للسنة اللي فاتت أصلاً.
+export function carryForwardPlan(data, year, cap) {
+  const limit = Number(cap) || 0;
+  const hasPrevData = data.punches.some((p) => Number(String(p.date).slice(0, 4)) === year - 1)
+    || data.leaves.some((l) => Number(String(l.date).slice(0, 4)) === year - 1);
+
+  return data.employees.map((emp) => {
+    const bal = leaveBalance({ ...emp, carriedAnnual: 0, carriedCasual: 0 }, data, year - 1);
+    const annual = hasPrevData ? Math.min(Math.max(bal.annual.remaining, 0), limit) : 0;
+    const casual = hasPrevData ? Math.min(Math.max(bal.casual.remaining, 0), limit) : 0;
+    return { employee: emp, annual, casual, remaining: bal.annual.remaining, hasPrevData };
+  });
 }
