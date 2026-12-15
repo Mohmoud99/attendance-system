@@ -1,23 +1,22 @@
-// طبقة التخزين — كل قراءة وكتابة في الموقع بتعدي من هنا، عشان تتغير في مكان واحد.
+// طبقة التخزين — كل قراءة وكتابة في الموقع بتعدي من هنا.
 //
-// تنفيذ واحد شغال دلوقتي: LocalStorage (في المتصفح على نفس الجهاز).
-// التنفيذ التاني المطلوب: Cloudflare (R2) — بيتكتب بنفس الدوال بالظبط،
-// وبيتغيّر سطر createStorage اللي في آخر الملف. مافيش أي حاجة تانية في الموقع
-// بتعرف حاجة عن التخزين.
+// تنفيذين ورا نفس الدوال:
+//   1. محلي في المتصفح (localStorage) — شغال دايماً، ومحتاجهوش يسجل دخول.
+//   2. Firebase Firestore — للأرشيف، وبيشتغل بعد ما صاحب الحساب يعمل دخول.
 //
-// العقد اللي أي تنفيذ لازم يوفره:
-//   kind, label                        → اسم التخزين اللي بيتعرض في الواجهة
-//   loadData() / saveData(data)        → بيانات الموقع الحالية
+// بيانات الموظفين والبصمات بتفضل في المتصفح زي ما هي (loadData/saveData).
+// الشيتات بس هي اللي بتترفع على Firestore لما يكون فيه دخول.
+//
+// العقد:
+//   loadData() / saveData(data)        → بيانات الموقع
 //   listSheets()                       → [{ id, kind, name, date, savedAt, rows, signature }]
-//   saveSheet(sheet)                   → يحفظ شيت (يومي أو نسخة كاملة) ويرجّع العنصر
-//   getSheet(id)                       → الشيت كامل (rows + data)
+//   saveSheet(sheet)                   → يحفظ شيت ويرجّعه
+//   getSheet(id)                       → الشيت كامل (rows / data)
 //   removeSheet(id)                    → يمسح شيت
-//
-// شيت اليوم (kind = 'daily'): { id: 'daily-2026-12-08', date, rows: [...], signature }
-// النسخة الكاملة (kind = 'snapshot'): { id: 'snap-...', date, data: {...} }
-//
-// نسخة Cloudflare: listSheets/saveSheet/getSheet/removeSheet هتكون على R2
-// (bucket واحد، مفتاح لكل شيت)، والأرشيف هيبقى مشترك بين كل الأجهزة.
+//   signIn(email, password) / signOut() / signedIn() / accountEmail()
+//   migrateLocalSheets()               → يرفع شيتات المتصفح للسحابة بعد أول دخول
+
+import { createFirestoreClient } from './firestore.js';
 
 const DATA_KEY = 'attendance.data.v1';
 const SHEETS_KEY = 'attendance.sheets.v1';
@@ -52,13 +51,8 @@ export function createLocalStorage() {
     kind: 'local',
     label: 'تخزين محلي في المتصفح',
 
-    loadData() {
-      return readJSON(DATA_KEY, null);
-    },
-
-    saveData(data) {
-      return writeJSON(DATA_KEY, data);
-    },
+    loadData() { return readJSON(DATA_KEY, null); },
+    saveData(data) { return writeJSON(DATA_KEY, data); },
 
     listSheets() {
       return readJSON(SHEETS_KEY, [])
@@ -72,20 +66,14 @@ export function createLocalStorage() {
 
     saveSheet(sheet) {
       const list = readJSON(SHEETS_KEY, []);
-      const item = {
-        ...sheet,
-        id: sheet.id || uid('sheet-'),
-        savedAt: new Date().toISOString()
-      };
+      const item = { ...sheet, id: sheet.id || uid('sheet-'), savedAt: new Date().toISOString() };
       const at = list.findIndex((x) => x.id === item.id);
       if (at >= 0) list[at] = item; else list.push(item);
       writeJSON(SHEETS_KEY, list);
       return item;
     },
 
-    getSheet(id) {
-      return readJSON(SHEETS_KEY, []).find((x) => x.id === id) || null;
-    },
+    getSheet(id) { return readJSON(SHEETS_KEY, []).find((x) => x.id === id) || null; },
 
     removeSheet(id) {
       writeJSON(SHEETS_KEY, readJSON(SHEETS_KEY, []).filter((x) => x.id !== id));
@@ -94,7 +82,57 @@ export function createLocalStorage() {
   };
 }
 
-// نقطة التبديل الوحيدة: هنا هيتغيّر لـ createCloudflareStorage() بعد ما الحساب يتربط.
+// نقطة التبديل الوحيدة: المحلي دايماً موجود، والسحابة بتشتغل لما يكون فيه دخول.
 export function createStorage() {
-  return createLocalStorage();
+  const local = createLocalStorage();
+  const cloud = createFirestoreClient();
+
+  return {
+    get kind() { return cloud.signedIn() ? 'firestore' : 'local'; },
+    get label() {
+      return cloud.signedIn()
+        ? `Firebase (سحابة) — ${cloud.accountEmail()}`
+        : 'تخزين محلي في المتصفح';
+    },
+    cloudAvailable: cloud.configured,
+    signedIn: () => cloud.signedIn(),
+    accountEmail: () => cloud.accountEmail(),
+    signIn: (email, password) => cloud.signIn(email, password),
+    signOut: () => { cloud.signOut(); return true; },
+
+    loadData: () => local.loadData(),
+    saveData: (data) => local.saveData(data),
+
+    async listSheets() {
+      return cloud.signedIn() ? cloud.listSheets() : local.listSheets();
+    },
+    async saveSheet(sheet) {
+      const item = { ...sheet, id: sheet.id || uid('sheet-') };
+      return cloud.signedIn() ? cloud.saveSheet(item) : local.saveSheet(item);
+    },
+    async getSheet(id) {
+      return cloud.signedIn() ? cloud.getSheet(id) : local.getSheet(id);
+    },
+    async removeSheet(id) {
+      return cloud.signedIn() ? cloud.removeSheet(id) : local.removeSheet(id);
+    },
+
+    // أول ما يعمل دخول، الشيتات اللي اتعملت وهو شغال محلي بتطلع للسحابة مرة واحدة.
+    async migrateLocalSheets() {
+      if (!cloud.signedIn()) return 0;
+      const localList = local.listSheets();
+      if (!localList.length) return 0;
+      const cloudList = await cloud.listSheets();
+      const have = new Set(cloudList.map((x) => x.id));
+      let moved = 0;
+      for (const meta of localList) {
+        if (have.has(meta.id)) continue;
+        const full = local.getSheet(meta.id);
+        if (!full) continue;
+        await cloud.saveSheet(full);
+        moved++;
+      }
+      return moved;
+    }
+  };
 }
