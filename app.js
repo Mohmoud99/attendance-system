@@ -27,6 +27,11 @@ function money(n) {
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج.م';
 }
 function num(n) { return (Number(n) || 0).toLocaleString('en-US'); }
+// سعر الدقيقة صغير، فبينزل ٤ أرقام عشرية عشان الحساب يبان مطابق
+function moneyFine(n) {
+  const v = Number(n) || 0;
+  return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' ج.م';
+}
 function pad2(n) { return String(n).padStart(2, '0'); }
 function fmtDate(value) {
   const d = value instanceof Date ? value : new Date(value);
@@ -297,7 +302,7 @@ function renderEmployee() {
   const m = employeeMonth(emp, state.data);
   const s = state.data.settings;
   const dailyRate = round2(emp.salary / s.daysInMonth);
-  const minuteRate = round2(dailyRate / (s.hoursPerDay * 60));
+  const minuteRate = dailyRate / (s.hoursPerDay * 60);
 
   const filters = [['all', 'كل الأيام'], ['absent', 'الغياب'], ['late', 'التأخير'], ['leave', 'الإجازات'], ['money', 'الخصومات']];
 
@@ -335,7 +340,7 @@ function renderEmployee() {
     </div>
     <div class="rates">
       <span>قيمة اليوم <b>${money(dailyRate)}</b></span>
-      <span>قيمة الدقيقة <b>${money(minuteRate)}</b></span>
+      <span>قيمة الدقيقة <b>${moneyFine(minuteRate)}</b></span>
     </div>
   </section>
 
@@ -382,7 +387,7 @@ function renderEmployee() {
   <section class="calc-note">
     <h4>الحساب بالتفصيل</h4>
     <p>قيمة اليوم = الراتب ÷ ${num(s.daysInMonth)} = <b>${money(dailyRate)}</b></p>
-    <p>قيمة الدقيقة = قيمة اليوم ÷ (${num(s.hoursPerDay)} ساعة × 60) = <b>${money(minuteRate)}</b></p>
+    <p>قيمة الدقيقة = قيمة اليوم ÷ (${num(s.hoursPerDay)} ساعة × 60) = <b>${moneyFine(minuteRate)}</b></p>
     <p>خصم التأخير = دقايق التأخير × قيمة الدقيقة · خصم الغياب = قيمة اليوم · الإضافي = الدقايق × قيمة الدقيقة × ${num(s.overtimeMultiplier)}</p>
     <p>الصافي = الراتب − الخصومات + الإضافي = <b>${money(m.net)}</b></p>
   </section>`;
