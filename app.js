@@ -17,6 +17,8 @@ let state = {
   query: '',
   dayFilter: 'all',
   sheetPreview: null,
+  sheetMonth: null,
+  sheetDay: null,
   sheets: [],
   sheetCache: new Map(),
   authMsg: '',
@@ -586,10 +588,63 @@ function renderMachineResult(r) {
   </div>`;
 }
 
+function shiftMonthKey(month, delta) {
+  const [y, m] = String(month).split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+// تقويم الشيتات: اليوم اللي ليه شيت عليه نقطة، والضغط عليه بيفتح شيطه.
+function renderSheetsCalendar(month, byDate, selected) {
+  const total = daysInMonthOf(month);
+  const s = state.data.settings;
+  const heads = WEEK_ORDER.map((d) => `<span class="cal-head">${WEEKDAYS_SHORT[d]}</span>`).join('');
+  const offset = calendarOffset(isoDate(month, 1));
+
+  let cells = '';
+  let withSheet = 0;
+  for (let i = 0; i < offset; i++) cells += '<span class="cal-cell blank"></span>';
+  for (let d = 1; d <= total; d++) {
+    const iso = isoDate(month, d);
+    const sheet = byDate.get(iso);
+    if (sheet) withSheet++;
+    const cls = ['cal-cell'];
+    if ((s.weekend || []).includes(weekdayOf(iso))) cls.push('rest');
+    cls.push(sheet ? 'has-sheet' : 'no-sheet');
+    if (iso === selected) cls.push('sel');
+    const tip = sheet
+      ? `${displayDate(iso)} — ${num(sheet.rows)} سطر`
+      : `${displayDate(iso)} — مفيش شيت`;
+    cells += `<button class="${cls.join(' ')}" data-pick-sheet-day="${iso}" title="${esc(tip)}">${d}${sheet ? '<i>•</i>' : ''}</button>`;
+  }
+
+  return `
+  <div class="cal compact">
+    <div class="cal-month">
+      <button class="cal-nav" data-sheet-month="${shiftMonthKey(month, -1)}" title="الشهر اللي فات"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <span class="cal-title">${esc(monthLabelAr(month))}</span>
+      <button class="cal-nav" data-sheet-month="${shiftMonthKey(month, 1)}" title="الشهر اللي جاي"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <small>${withSheet ? num(withSheet) + ' يوم فيه شيت' : 'مفيش شيتات في الشهر ده'}</small>
+    </div>
+    <div class="cal-heads">${heads}</div>
+    <div class="cal-grid">${cells}</div>
+    <p class="hint cal-legend">اضغط على اليوم اللي عايز تشوف شيطه. الأيام اللي عليها نقطة ليها شيت محفوظ، والباقي لسه ما اتقفلش.</p>
+  </div>`;
+}
+
+function scrollToDaySheet() {
+  const el = document.getElementById('daySheet');
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 function renderSheets() {
   const daily = state.sheets.filter((x) => x.kind === 'daily');
   const snaps = state.sheets.filter((x) => x.kind !== 'daily');
   const preview = state.sheetPreview;
+  const byDate = new Map(daily.filter((x) => x.date).map((x) => [x.date, x]));
+  const month = state.sheetMonth || state.data.settings.month;
+  const day = state.sheetDay;
+  const dayPreview = preview && preview.kind === 'daily' && day && preview.date === day ? preview : null;
 
   const row = (a) => `
     <div class="archive-item">
@@ -611,7 +666,25 @@ function renderSheets() {
       <h3>شيتات الأيام</h3>
       <small>${daily.length ? num(daily.length) + ' شيت' : 'مفيش شيتات لسه'} · ${esc(store.label)}</small>
     </div>
-    <p class="hint">كل يوم بيتقفل، الموقع بيعمل شيت اليوم لوحده ويحفظه. الشيت اللي هنا جاهز تفتحه أو تحمّله.</p>
+    <p class="hint">كل يوم بيتقفل، الموقع بيعمل شيت اليوم لوحده ويحفظه. اختار اليوم من التقويم يفتحلك شيطه على طول.</p>
+    ${renderSheetsCalendar(month, byDate, day)}
+    ${day ? '' : '<p class="hint">لسه مختارتش يوم. اضغط على أي يوم في التقويم فوق.</p>'}
+  </section>
+
+  ${day
+    ? `<div id="daySheet">${dayPreview
+      ? renderSheetPreview(dayPreview)
+      : `<section class="card">
+          <div class="card-head"><h3>شيت يوم ${esc(displayDate(day))}</h3><small>مفيش شيت</small></div>
+          <p class="empty">اليوم ده لسه ما اتقفلش أو مفيش فيه بصمات. الأيام اللي عليها نقطة في التقويم هي اللي ليها شيت محفوظ.</p>
+        </section>`}</div>`
+    : ''}
+
+  <section class="card">
+    <div class="card-head">
+      <h3>كل الشيتات</h3>
+      <small>${daily.length ? num(daily.length) + ' شيت' : 'مفيش'}</small>
+    </div>
     ${daily.length ? `<div class="archive-list">${daily.map(row).join('')}</div>`
       : '<p class="empty">لسه مفيش شيتات. أي يوم لحد «آخر يوم محسوب» بيتعمل شيت له لوحده.</p>'}
   </section>
@@ -622,7 +695,7 @@ function renderSheets() {
       : '<p class="empty">من صفحة «البيانات» اضغط «احفظ نسخة كاملة».</p>'}
   </section>
 
-  ${preview ? renderSheetPreview(preview) : ''}`;
+  ${preview && preview.kind !== 'daily' ? renderSheetPreview(preview) : ''}`;
 }
 
 function renderSheetPreview(sheet) {
@@ -1402,6 +1475,37 @@ app.addEventListener('click', async (ev) => {
   }
 
   /* -------- sheets */
+  const pickSheetDay = ev.target.closest('[data-pick-sheet-day]');
+  if (pickSheetDay) {
+    const iso = pickSheetDay.dataset.pickSheetDay;
+    state.sheetDay = iso;
+    state.sheetMonth = iso.slice(0, 7);
+    state.sheetPreview = null;
+    const meta = state.sheets.find((x) => x.kind === 'daily' && x.date === iso);
+    if (meta) {
+      try {
+        let sheet = state.sheetCache.get(meta.id);
+        if (!sheet) { sheet = await store.getSheet(meta.id); if (sheet) state.sheetCache.set(meta.id, sheet); }
+        state.sheetPreview = sheet || null;
+        if (!sheet) toast('الشيت مش موجود');
+      } catch (err) { toast(err.message); }
+    }
+    render();
+    scrollToDaySheet();
+    return;
+  }
+
+  const sheetMonthBtn = ev.target.closest('[data-sheet-month]');
+  if (sheetMonthBtn) {
+    state.sheetMonth = sheetMonthBtn.dataset.sheetMonth;
+    if (state.sheetDay && state.sheetDay.slice(0, 7) !== state.sheetMonth) {
+      state.sheetDay = null;
+      state.sheetPreview = null;
+    }
+    render();
+    return;
+  }
+
   const openS = ev.target.closest('[data-open-sheet]');
   if (openS) {
     const id = openS.dataset.openSheet;
@@ -1409,8 +1513,13 @@ app.addEventListener('click', async (ev) => {
       let sheet = state.sheetCache.get(id);
       if (!sheet) { sheet = await store.getSheet(id); if (sheet) state.sheetCache.set(id, sheet); }
       state.sheetPreview = sheet || null;
+      if (sheet && sheet.kind === 'daily' && sheet.date) {
+        state.sheetDay = sheet.date;
+        state.sheetMonth = sheet.date.slice(0, 7);
+      }
       if (!sheet) toast('الشيت مش موجود');
       render();
+      if (sheet && sheet.kind === 'daily') scrollToDaySheet();
     } catch (err) { toast(err.message); }
     return;
   }
@@ -1455,7 +1564,12 @@ app.addEventListener('click', async (ev) => {
     return;
   }
 
-  if (ev.target.id === 'closeSheet') { state.sheetPreview = null; render(); return; }
+  if (ev.target.id === 'closeSheet') {
+    state.sheetPreview = null;
+    state.sheetDay = null;
+    render();
+    return;
+  }
 
   if (ev.target.id === 'saveSettings') {
     const s = state.data.settings;
