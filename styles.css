@@ -388,3 +388,12 @@ textarea { resize: vertical; }
   .ps-table { font-size: 11px; }
   .ps-summary { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------------------------------------------------------- ملف الماكينة */
+.machine { margin-top: 14px; }
+.m-label { display: block; font-size: 13.5px; color: var(--muted); margin-bottom: 10px; }
+.table-wrap.preview { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; }
+.table-wrap.preview table.grid { font-size: 12.5px; }
+.table-wrap.preview tr.head-row { background: #eef4fb; font-weight: 600; }
+.machine-result { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.machine-result p { margin-bottom: 8px; font-size: 14px; }
