@@ -1,21 +1,36 @@
 rules_version = '2';
 
 // قواعد أمان Firestore لأرشيف شيتات البصمة.
-// الفكرة: مفيش أي قراءة أو كتابة إلا لحساب واحد بعينه — حساب الأرشيف بتاع صاحب النظام،
-// لأن الشيتات فيها مرتبات وخصومات الموظفين.
 //
-// تشغيلها: Firebase Console ← Firestore Database ← Rules ← الصق الكلام ده ← Publish.
-// غيّر الإيميل لو حساب الأرشيف بإيميل تاني.
+// الفكرة: الوصول لشيتات الأرشيف مسموح لحساب واحد بعينه، معروف بالـ UID بتاعه،
+// ومفيش أي حاجة تانية مفتوحة.
+//
+// ليه UID ومش إيميل؟ الإيميل بيتغيّر من جوه الحساب، والـ UID مبيتغيّرش أبداً.
+// وليه مش «أي حساب داخل»؟ لأن الشيتات فيها مرتبات وخصومات كل الموظفين.
+//
+// خطوات النشر (لازم حساب صاحب المشروع):
+//   1. Firebase Console ← Authentication ← Users ← جنب إيميل حساب الأرشيف خد «User UID».
+//   2. Firestore Database ← Rules ← الصق الكلام ده بعد ما تحط الـ UID مكان OWNER_UID_1 ← Publish.
+//
+// الـ UID مش مكتوب هنا في المستودع عن قصد — المستودع عام، والقايمة بتتحط في الكونسول بس.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    match /sheets/{sheetId} {
-      allow read, write: if request.auth != null
-        && request.auth.token.email == 'mohmoud123456789a@gmail.com';
+    function isArchiveOwner() {
+      return request.auth != null
+        && request.auth.uid in [
+          'OWNER_UID_1'
+        ];
     }
 
-    // أي collection تانية مقفولة تماماً.
+    // شيتات الأرشيف — قراءة وكتابة للمالك بس.
+    match /sheets/{sheetId} {
+      allow get, list: if isArchiveOwner();
+      allow create, update, delete: if isArchiveOwner();
+    }
+
+    // أي collection تانية، وأي مسار تاني: ممنوع تماماً للكل.
     match /{document=**} {
       allow read, write: if false;
     }
