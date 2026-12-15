@@ -2,7 +2,7 @@ import {
   LEAVE_TYPES, WEEKDAYS_AR, WEEKDAYS_SHORT, parseTime, fmtTime, fmtDuration,
   isoDate, daysInMonthOf, monthLabelAr, employeeMonth, allEmployeesMonth,
   findEmployeeByName, round2, dayInfo, leaveBalance, WEEK_ORDER, calendarOffset, weekdayOf,
-  isInertLeave
+  isInertLeave, absencePattern, carryForwardPlan
 } from './attendance.js';
 import { createStorage } from './storage.js';
 import { seedData } from './data.js';
@@ -19,7 +19,9 @@ let state = {
   sheets: [],
   sheetCache: new Map(),
   authMsg: '',
-  leaveForm: { employeeId: '', date: '', type: 'عارضة', note: '', editingId: null }
+  leaveForm: { employeeId: '', date: '', type: 'عارضة', note: '', editingId: null },
+  printEmp: null,
+  carryReport: ''
 };
 
 const app = document.getElementById('app');
@@ -74,7 +76,12 @@ function normalizeData(d) {
   const base = clone(seedData);
   if (!d || typeof d !== 'object') return base;
   return {
-    settings: { ...base.settings, ...(d.settings || {}) },
+    settings: {
+      companyName: 'شركتي',
+      carryCap: 6,
+      ...base.settings,
+      ...(d.settings || {})
+    },
     employees: Array.isArray(d.employees) ? d.employees.map((e, i) => ({
       id: e.id || 'e' + (i + 1),
       name: String(e.name || '').trim(),
@@ -83,7 +90,9 @@ function normalizeData(d) {
       salary: Number(e.salary) || 0,
       graceMin: Number(e.graceMin) || 0,
       annualDays: e.annualDays === undefined ? 21 : Number(e.annualDays) || 0,
-      casualDays: e.casualDays === undefined ? 7 : Number(e.casualDays) || 0
+      casualDays: e.casualDays === undefined ? 7 : Number(e.casualDays) || 0,
+      carriedAnnual: Number(e.carriedAnnual) || 0,
+      carriedCasual: Number(e.carriedCasual) || 0
     })) : base.employees,
     punches: Array.isArray(d.punches) ? d.punches.map((p) => ({
       employeeId: p.employeeId, date: p.date, in: p.in ?? '', out: p.out ?? '', note: p.note || ''
@@ -196,7 +205,8 @@ function parseHash() {
   const arg = rest.join('/');
   if (seg === 'emp' && arg) { state.view = 'employee'; state.empId = arg; return; }
   if (seg === 'q') { state.view = 'home'; state.query = arg; return; }
-  const known = ['home', 'month', 'data', 'leaves', 'sheets', 'settings'];
+  if (seg === 'print' && arg) { state.view = 'print'; state.printEmp = arg; return; }
+  const known = ['home', 'month', 'data', 'leaves', 'dash', 'sheets', 'settings'];
   if (known.includes(seg)) { state.view = seg; return; }
   state.view = 'home';
 }
@@ -205,6 +215,7 @@ function setHash() {
   let h = '#/' + state.view;
   if (state.view === 'employee' && state.empId) h = '#/emp/' + state.empId;
   if (state.view === 'home' && state.query) h = '#/q/' + encodeURIComponent(state.query);
+  if (state.view === 'print' && state.printEmp) h = '#/print/' + state.printEmp;
   if (location.hash !== h) history.replaceState(null, '', h);
 }
 
@@ -219,7 +230,8 @@ function render() {
   });
   const views = {
     home: renderHome, employee: renderEmployee, month: renderMonth,
-    data: renderData, leaves: renderLeaves, sheets: renderSheets, settings: renderSettings
+    data: renderData, leaves: renderLeaves, dash: renderDashboard,
+    sheets: renderSheets, settings: renderSettings, print: renderPrint
   };
   app.innerHTML = (views[state.view] || renderHome)();
   setHash();
@@ -247,6 +259,7 @@ function renderHome() {
           ${m.absentDays ? `<span class="tag bad">${num(m.absentDays)} غياب</span>` : ''}
           ${m.lateMin ? `<span class="tag warn">${fmtDuration(m.lateMin)} تأخير</span>` : ''}
           ${leaveCount ? `<span class="tag info">${num(leaveCount)} إجازة</span>` : ''}
+          ${absencePattern(state.data, emp, state.data.settings.month).repeat ? '<span class="tag bad">غياب متكرر</span>' : ''}
         </span>
       </button>`;
   }).join('');
@@ -343,6 +356,7 @@ function renderEmployee() {
     <div class="rates">
       <span>قيمة اليوم <b>${money(dailyRate)}</b></span>
       <span>قيمة الدقيقة <b>${moneyFine(minuteRate)}</b></span>
+      <button class="btn small primary" data-print-emp="${esc(emp.id)}">كشف المرتب</button>
     </div>
   </section>
 
@@ -601,10 +615,21 @@ function renderSettings() {
       <label>ساعات العمل في اليوم<input type="number" id="setHours" value="${esc(s.hoursPerDay)}" min="1" max="24"></label>
       <label>معامل الإضافي<input type="number" id="setOt" value="${esc(s.overtimeMultiplier)}" step="0.25" min="0"></label>
       <label>آخر يوم محسوب<input type="number" id="setLast" value="${esc(s.lastComputedDay)}" min="1" max="31"></label>
+      <label>اسم الشركة (في كشف المرتب)<input id="setCompany" value="${esc(s.companyName || '')}" placeholder="شركتي"></label>
+      <label>أقصى أيام ترحيل<input type="number" id="setCarry" value="${esc(s.carryCap ?? 6)}" min="0" max="30"></label>
     </div>
     <p class="hint">آخر يوم محسوب: الأيام اللي بعده بتتكتب «لسه» ومش بتتحسب غياب. في آخر الشهر بدّلها لآخر يوم.</p>
     <div class="form-grid weekend">${weekendNames}</div>
     <div class="row-actions"><button class="btn primary" id="saveSettings">حفظ الإعدادات</button></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>ترحيل رصيد الإجازات</h3><small>من ${yearOf(state.data.settings.month) - 1} إلى ${yearOf(state.data.settings.month)}</small></div>
+    <p class="hint">بيحسب المتبقي لكل موظف من السنة اللي فاتت ويرحّل منه لحد ${num(s.carryCap ?? 6)} أيام — القاعدة المتعارف عليها إن الترحيل بطلب كتابي وبحد أقصى 6 أيام. لو مفيش بيانات للسنة اللي فاتت مش هيرحّل حاجة.</p>
+    <div class="row-actions">
+      <button class="btn" id="carryForward">احسب الترحيل</button>
+      ${state.carryReport ? `<span class="hint">${esc(state.carryReport)}</span>` : ''}
+    </div>
   </section>`;
 }
 
@@ -789,6 +814,178 @@ function renderEmployeeLeaves(emp) {
   </section>`;
 }
 
+
+/* ---------------------------------------------------------------- لوحة الأرقام */
+
+function bar(value, max, cls = '') {
+  const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+  return `<span class="bar ${cls}"><i style="width:${pct}%"></i></span>`;
+}
+
+function renderDashboard() {
+  const s = state.data.settings;
+  const sums = allEmployeesMonth(state.data);
+  const totalNet = sums.reduce((a, m) => a + m.net, 0);
+  const totalDed = sums.reduce((a, m) => a + m.totalDeduction, 0);
+  const totalOt = sums.reduce((a, m) => a + m.otMin, 0);
+  const totalLate = sums.reduce((a, m) => a + m.lateMin, 0);
+  const totalAbsent = sums.reduce((a, m) => a + m.absentDays, 0);
+  const totalOtMoney = sums.reduce((a, m) => a + m.overtimePay, 0);
+
+  const lateTop = [...sums].sort((a, b) => b.lateMin - a.lateMin).filter((m) => m.lateMin > 0).slice(0, 5);
+  const absentTop = [...sums].sort((a, b) => b.absentDays - a.absentDays).filter((m) => m.absentDays > 0).slice(0, 5);
+  const otTop = [...sums].sort((a, b) => b.otMin - a.otMin).filter((m) => m.otMin > 0).slice(0, 5);
+  const flags = sums
+    .map((m) => ({ m, pat: absencePattern(state.data, m.employee, s.month) }))
+    .filter((x) => x.pat.repeat)
+    .sort((a, b) => b.pat.total - a.pat.total);
+
+  const maxLate = lateTop.length ? lateTop[0].lateMin : 0;
+  const maxAbsent = absentTop.length ? absentTop[0].absentDays : 0;
+  const maxOt = otTop.length ? otTop[0].otMin : 0;
+
+  return `
+  <section class="kpis">
+    <div class="kpi"><span>موظفين</span><b>${num(sums.length)}</b></div>
+    <div class="kpi warn"><span>إجمالي التأخير</span><b>${fmtDuration(totalLate)}</b></div>
+    <div class="kpi ok"><span>إجمالي الإضافي</span><b>${fmtDuration(totalOt)}</b></div>
+    <div class="kpi bad"><span>إجمالي الغياب</span><b>${num(totalAbsent)} يوم</b></div>
+    <div class="kpi bad"><span>إجمالي الخصومات</span><b>${money(totalDed)}</b></div>
+    <div class="kpi ok"><span>فلوس الإضافي</span><b>${money(totalOtMoney)}</b></div>
+    <div class="kpi net"><span>إجمالي الصافي</span><b>${money(totalNet)}</b></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>أعلى تأخير — ${esc(monthLabelAr(s.month))}</h3><small>بالدقايق</small></div>
+    ${lateTop.length ? `<div class="rank">${lateTop.map((m) => `
+      <div class="rank-row">
+        <span class="rank-name">${esc(m.employee.name)}</span>
+        ${bar(m.lateMin, maxLate, 'warn')}
+        <b>${num(m.lateMin)} د</b>
+      </div>`).join('')}</div>` : '<p class="empty">مفيش تأخير الشهر ده.</p>'}
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>أكتر غياب</h3><small>أيام</small></div>
+    ${absentTop.length ? `<div class="rank">${absentTop.map((m) => `
+      <div class="rank-row">
+        <span class="rank-name">${esc(m.employee.name)}</span>
+        ${bar(m.absentDays, maxAbsent, 'bad')}
+        <b>${num(m.absentDays)} يوم</b>
+      </div>`).join('')}</div>` : '<p class="empty">مفيش غياب الشهر ده.</p>'}
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>أكتر إضافي</h3><small>بالدقايق</small></div>
+    ${otTop.length ? `<div class="rank">${otTop.map((m) => `
+      <div class="rank-row">
+        <span class="rank-name">${esc(m.employee.name)}</span>
+        ${bar(m.otMin, maxOt, 'ok')}
+        <b>${fmtDuration(m.otMin)}</b>
+      </div>`).join('')}</div>` : '<p class="empty">مفيش إضافي الشهر ده.</p>'}
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>غياب متكرر</h3><small>محتاج متابعة</small></div>
+    ${flags.length ? `<div class="table-wrap"><table class="grid">
+      <thead><tr><th>الموظف</th><th>أيام الغياب</th><th>أكتر يوم</th><th>التواريخ</th></tr></thead>
+      <tbody>${flags.map(({ m, pat }) => `<tr>
+        <td class="name">${esc(m.employee.name)}</td>
+        <td><span class="badge bad">${num(pat.total)}</span></td>
+        <td>${esc(pat.worstName)} <small>(${num(pat.worstCount)})</small></td>
+        <td class="note">${pat.dates.map(displayDate).join(' · ')}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>` : '<p class="empty">مفيش نمط غياب متكرر الشهر ده.</p>'}
+  </section>`;
+}
+
+/* ---------------------------------------------------------------- كشف المرتب */
+
+function employeeCsv(emp, m) {
+  const rows = [['التاريخ', 'اليوم', 'الحضور', 'الانصراف', 'الساعات', 'تأخير (د)', 'إضافي (د)', 'الحالة', 'خصم اليوم', 'إضافي اليوم', 'ملاحظات']];
+  for (const d of m.days) {
+    if (d.kind === 'upcoming') continue;
+    rows.push([d.date, d.dayName, d.inM !== null ? fmtTime(d.inM) : '', d.outM !== null ? fmtTime(d.outM) : '',
+      d.hours || '', d.lateMin || '', d.otMin || '', d.status, d.deduction.toFixed(2), d.overtimePay.toFixed(2), d.note]);
+  }
+  rows.push([]);
+  rows.push(['الصافي', m.net.toFixed(2), 'خصومات', m.totalDeduction.toFixed(2), 'إضافي', m.overtimePay.toFixed(2)]);
+  return toCsv(rows);
+}
+
+function renderPrint() {
+  const emp = state.data.employees.find((e) => e.id === state.printEmp);
+  if (!emp) { state.view = 'home'; return renderHome(); }
+  const s = state.data.settings;
+  const m = employeeMonth(emp, state.data);
+  const b = leaveBalance(emp, state.data, yearOf(s.month));
+
+  return `
+  <div class="print-bar">
+    <button class="btn" id="printBack">← رجوع</button>
+    <button class="btn primary" id="printNow">طباعة / حفظ PDF</button>
+    <button class="btn" data-emp-csv="${esc(emp.id)}">تحميل CSV</button>
+  </div>
+
+  <section class="payslip">
+    <header class="ps-head">
+      <div>
+        <h2>${esc(s.companyName || 'شركتي')}</h2>
+        <p class="sub">كشف مرتب وحضور — ${esc(monthLabelAr(s.month))}</p>
+      </div>
+      <div class="ps-emp">
+        <strong>${esc(emp.name)}</strong>
+        <small>${esc(emp.start)} → ${esc(emp.end)} · سماحية ${num(emp.graceMin)} دقيقة</small>
+      </div>
+    </header>
+
+    <table class="grid ps-table">
+      <thead><tr>
+        <th>التاريخ</th><th>اليوم</th><th>حضور</th><th>انصراف</th><th>ساعات</th>
+        <th>تأخير</th><th>إضافي</th><th>الحالة</th><th>خصم</th><th>إضافي (فلوس)</th>
+      </tr></thead>
+      <tbody>
+        ${m.days.filter((d) => d.kind !== 'upcoming').map((d) => `<tr class="row-${d.kind}">
+          <td>${d.day}/${s.month.split('-')[1]}</td>
+          <td>${esc(WEEKDAYS_SHORT[d.dow])}</td>
+          <td>${d.inM !== null ? fmtTime(d.inM) : '—'}</td>
+          <td>${d.outM !== null ? fmtTime(d.outM) : '—'}</td>
+          <td>${d.hours ? d.hours.toFixed(2) : '—'}</td>
+          <td>${d.lateMin || '—'}</td>
+          <td>${d.otMin || '—'}</td>
+          <td>${esc(d.status)}</td>
+          <td>${d.deduction ? money(d.deduction) : '—'}</td>
+          <td>${d.overtimePay ? money(d.overtimePay) : '—'}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+
+    <div class="ps-summary">
+      <div class="ps-box">
+        <h4>الحضور والإجازات</h4>
+        <p>أيام حضور: <b>${num(m.presentDays)}</b></p>
+        <p>أيام غياب: <b>${num(m.absentDays)}</b></p>
+        <p>إجازات: <b>${num(Object.values(m.leaveDays || {}).reduce((a, x) => a + x, 0))}</b>${Object.keys(m.leaveDays || {}).length ? ` (${Object.entries(m.leaveDays).map(([k, v]) => `${esc(k)} ${v}`).join(' · ')})` : ''}</p>
+        <p>رصيد الإجازات: سنوي ${num(b.annual.remaining)} · عارضة ${num(b.casual.remaining)}</p>
+      </div>
+      <div class="ps-box">
+        <h4>المرتب</h4>
+        <p>الراتب الأساسي: <b>${money(emp.salary)}</b></p>
+        <p>خصم الغياب: ${money(m.absenceDeduction)}</p>
+        <p>خصم التأخير: ${money(m.lateDeduction)}</p>
+        ${m.unpaidLeaveDeduction ? `<p>خصم إجازة بدون أجر: ${money(m.unpaidLeaveDeduction)}</p>` : ''}
+        <p>إضافي: ${money(m.overtimePay)}</p>
+        <p class="ps-net">الصافي: <b>${money(m.net)}</b></p>
+      </div>
+    </div>
+
+    <footer class="ps-foot">
+      <div>توقيع الموظف: ..........................</div>
+      <div>توقيع الإدارة: ..........................</div>
+    </footer>
+  </section>`;
+}
+
 /* ---------------------------------------------------------------- events */
 
 document.getElementById('tabs').addEventListener('click', (ev) => {
@@ -838,6 +1035,47 @@ app.addEventListener('click', async (ev) => {
 
   const chip = ev.target.closest('[data-filter]');
   if (chip) { state.dayFilter = chip.dataset.filter; render(); return; }
+
+  /* -------- كشف المرتب */
+  const printBtn = ev.target.closest('[data-print-emp]');
+  if (printBtn) {
+    state.printEmp = printBtn.dataset.printEmp;
+    state.view = 'print';
+    render();
+    return;
+  }
+  if (ev.target.id === 'printBack') {
+    state.view = state.printEmp ? 'employee' : 'home';
+    state.empId = state.printEmp;
+    render();
+    return;
+  }
+  if (ev.target.id === 'printNow') { window.print(); return; }
+  const empCsvBtn = ev.target.closest('[data-emp-csv]');
+  if (empCsvBtn) {
+    const emp = state.data.employees.find((e) => e.id === empCsvBtn.dataset.empCsv);
+    if (emp) downloadText(`kashf-${emp.name}-${state.data.settings.month}.csv`, employeeCsv(emp, employeeMonth(emp, state.data)));
+    return;
+  }
+
+  if (ev.target.id === 'carryForward') {
+    const s2 = state.data.settings;
+    const year = yearOf(s2.month);
+    const plan = carryForwardPlan(state.data, year, s2.carryCap ?? 6);
+    let moved = 0;
+    for (const row of plan) {
+      row.employee.carriedAnnual = row.annual;
+      row.employee.carriedCasual = row.casual;
+      if (row.annual || row.casual) moved++;
+    }
+    persist();
+    const anyPrev = plan.some((r) => r.hasPrevData);
+    state.carryReport = anyPrev
+      ? `اترحّل لـ ${moved} موظف من ${year - 1}: ${plan.filter((r) => r.annual || r.casual).map((r) => `${r.employee.name} ${r.annual}/${r.casual}`).join(' · ') || 'مفيش أيام متبقية'}`
+      : `مفيش بيانات مسجلة لسنة ${year - 1}، فمافيش حاجة اترحلت.`;
+    render();
+    return;
+  }
 
   /* -------- الإجازات */
   const pick = ev.target.closest('[data-pick-day]');
@@ -1062,6 +1300,10 @@ app.addEventListener('click', async (ev) => {
     s.overtimeMultiplier = Number(document.getElementById('setOt').value) || 1;
     s.lastComputedDay = Number(document.getElementById('setLast').value) || daysInMonthOf(s.month);
     s.weekend = [...app.querySelectorAll('[data-weekend]')].filter((c) => c.checked).map((c) => Number(c.dataset.weekend));
+    const comp = document.getElementById('setCompany');
+    if (comp) s.companyName = comp.value.trim();
+    const carry = document.getElementById('setCarry');
+    if (carry) s.carryCap = Number(carry.value) || 0;
     persist();
     const r = await afterSheetsChanged();
     render();
