@@ -4,6 +4,7 @@ import {
   findEmployeeByName, round2, dayInfo, leaveBalance, WEEK_ORDER, calendarOffset, weekdayOf,
   isInertLeave, absencePattern, carryForwardPlan
 } from './attendance.js';
+import { parseWorkbook, guessMapping, buildPunches } from './machine-import.js';
 import { createStorage } from './storage.js';
 import { seedData } from './data.js';
 
@@ -21,7 +22,8 @@ let state = {
   authMsg: '',
   leaveForm: { employeeId: '', date: '', type: 'عارضة', note: '', editingId: null },
   printEmp: null,
-  carryReport: ''
+  carryReport: '',
+  machine: { fileName: '', sheets: [], sheetIndex: 0, mapping: null, result: null, error: '', busy: false }
 };
 
 const app = document.getElementById('app');
@@ -458,6 +460,17 @@ function renderData() {
   </section>
 
   <section class="card">
+    <div class="card-head"><h3>ارفع ملف الماكينة</h3><small>Excel أو CSV</small></div>
+    <p class="hint">اختار ملف التصدير من ماكينة البصمة زي ما هو. الموقع بياخد أول بصمة في اليوم حضور وآخر بصمة انصراف، واللي في النص بينساه، وبيقولك لو فيه اسم مش في قائمة الموظفين. الأعمدة بتتعرّف لوحدها وتقدر تغيّرها.</p>
+    <div class="row-actions">
+      <label class="btn primary file">اختار ملف<input type="file" id="machineFile" accept=".xlsx,.xls,.csv,.txt" hidden></label>
+      ${state.machine.busy ? '<span class="hint">بيقرا الملف…</span>' : ''}
+      ${state.machine.fileName && !state.machine.busy ? `<span class="hint">${esc(state.machine.fileName)}</span>` : ''}
+    </div>
+    ${renderMachinePanel()}
+  </section>
+
+  <section class="card">
     <div class="card-head"><h3>الملف والنسخ</h3></div>
     <div class="row-actions">
       <button class="btn" id="exportJson">تصدير JSON</button>
@@ -498,6 +511,79 @@ function renderCloudCard() {
       ${state.authMsg ? `<span class="auth-error">${esc(state.authMsg)}</span>` : ''}
     </div>
   </section>`;
+}
+
+
+/* ---------------------------------------------------------------- ملف الماكينة */
+
+function columnOptions(rows, headerRow, selected, allowCombined) {
+  const width = Math.max(...rows.slice(headerRow, headerRow + 3).map((r) => (r || []).length), 0);
+  let opts = '';
+  for (let c = 0; c < width; c++) {
+    const head = (rows[headerRow] || [])[c];
+    const sample = (rows[headerRow + 1] || [])[c];
+    const label = `عمود ${c + 1}${head ? ' — ' + String(head).slice(0, 16) : ''}${sample !== undefined && sample !== '' ? ' (' + String(sample).slice(0, 12) + ')' : ''}`;
+    opts += `<option value="${c}" ${Number(selected) === c ? 'selected' : ''}>${esc(label)}</option>`;
+  }
+  if (allowCombined) {
+    opts += `<option value="combined" ${selected === 'combined' ? 'selected' : ''}>التاريخ والوقت في نفس العمود</option>`;
+  }
+  return opts;
+}
+
+function renderMachinePanel() {
+  const m = state.machine;
+  if (m.error) return `<p class="auth-error">${esc(m.error)}</p>`;
+  if (!m.sheets.length || !m.mapping) return '';
+
+  const sheet = m.sheets[m.sheetIndex] || m.sheets[0];
+  const rows = sheet.rows;
+  const map = m.mapping;
+  const width = Math.max(...rows.slice(0, 6).map((r) => (r || []).length), 0);
+
+  return `
+  <div class="machine">
+    ${m.sheets.length > 1 ? `
+      <label class="m-label">الشيت
+        <select id="mSheet">${m.sheets.map((sh, i) => `<option value="${i}" ${i === m.sheetIndex ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select>
+      </label>` : ''}
+    <div class="form-grid">
+      <label>عمود الاسم<select id="mName">${columnOptions(rows, map.headerRow, map.nameCol, false)}</select></label>
+      <label>عمود التاريخ<select id="mDate">${columnOptions(rows, map.headerRow, map.dateCol, false)}</select></label>
+      <label>عمود الوقت<select id="mTime">${columnOptions(rows, map.headerRow, map.timeCol, true)}</select></label>
+      <label>أول سطر بيانات<input type="number" id="mStart" value="${map.dataStart + 1}" min="1"></label>
+    </div>
+    <div class="table-wrap preview">
+      <table class="grid">
+        <tbody>${rows.slice(0, 5).map((r, ri) => `<tr class="${ri === map.headerRow ? 'head-row' : ''}">${
+          Array.from({ length: width }, (_, ci) => `<td>${esc(r && r[ci] !== undefined ? String(r[ci]).slice(0, 18) : '')}</td>`).join('')
+        }</tr>`).join('')}</tbody>
+      </table>
+    </div>
+    <div class="row-actions">
+      <button class="btn" id="machinePreview">حوّل واعرض البصمات</button>
+    </div>
+    ${m.result ? renderMachineResult(m.result) : ''}
+  </div>`;
+}
+
+function renderMachineResult(r) {
+  return `
+  <div class="machine-result">
+    <p>اتقرأ <b>${num(r.rowsRead)}</b> بصمة، وطلعوا <b>${num(r.days)}</b> يوم لـ <b>${num(new Set(r.punches.map((p) => p.employeeId)).size)}</b> موظف${r.rowsSkipped ? ` · ${num(r.rowsSkipped)} سطر اتفات (تاريخ أو وقت مش مفهوم)` : ''}.</p>
+    ${r.unmatched.length ? `<p class="auth-error">أسماء مش في قائمة الموظفين ومش هتتضاف (${num(r.unmatched.reduce((a, x) => a + x.count, 0))} بصمة): ${r.unmatched.map((x) => `${esc(x.name)} (${num(x.count)})`).join(' · ')}</p>` : '<p class="hint">كل الأسماء موجودة في قائمة الموظفين.</p>'}
+    ${r.punches.length ? `<div class="table-wrap preview"><table class="grid">
+      <thead><tr><th>التاريخ</th><th>الموظف</th><th>حضور</th><th>انصراف</th><th>ملاحظات</th></tr></thead>
+      <tbody>${r.punches.slice(0, 8).map((p) => {
+        const emp = state.data.employees.find((e) => e.id === p.employeeId);
+        return `<tr><td>${esc(displayDate(p.date))}</td><td>${esc(emp ? emp.name : '')}</td><td>${esc(p.in)}</td><td>${esc(p.out || '—')}</td><td class="note">${esc(p.note)}</td></tr>`;
+      }).join('')}</tbody>
+    </table></div>` : ''}
+    <div class="row-actions">
+      <button class="btn primary" id="machineApply" ${r.punches.length ? '' : 'disabled'}>ضيف ${num(r.punches.length)} بصمة للبصمة</button>
+      <button class="btn" id="machineCancel">إلغاء</button>
+    </div>
+  </div>`;
 }
 
 function renderSheets() {
@@ -1112,6 +1198,38 @@ app.addEventListener('click', async (ev) => {
     return;
   }
 
+  /* -------- ملف الماكينة */
+  if (ev.target.id === 'machinePreview') {
+    const m = state.machine;
+    const rows = (m.sheets[m.sheetIndex] || m.sheets[0]).rows;
+    state.machine.result = buildPunches(rows, m.mapping, state.data.employees,
+      (name) => findEmployeeByName(state.data, name)[0] || null);
+    render();
+    return;
+  }
+
+  if (ev.target.id === 'machineApply') {
+    const res = state.machine.result;
+    if (!res) return;
+    for (const p of res.punches) {
+      const at = state.data.punches.findIndex((x) => x.employeeId === p.employeeId && x.date === p.date);
+      if (at >= 0) state.data.punches[at] = p; else state.data.punches.push(p);
+    }
+    persist();
+    const r = await afterSheetsChanged();
+    const added = res.punches.length;
+    state.machine = { fileName: '', sheets: [], sheetIndex: 0, mapping: null, result: null, error: '', busy: false };
+    render();
+    toast(`اتضاف ${added} يوم للبصمة${r.updated ? ' — وشيتات الأيام اتحدّثت' : ''}`);
+    return;
+  }
+
+  if (ev.target.id === 'machineCancel') {
+    state.machine = { fileName: '', sheets: [], sheetIndex: 0, mapping: null, result: null, error: '', busy: false };
+    render();
+    return;
+  }
+
   if (ev.target.id === 'cancelLeave') {
     state.leaveForm = { ...state.leaveForm, editingId: null, date: '', note: '' };
     render();
@@ -1361,7 +1479,49 @@ async function saveLeave() {
   toast(`اتسجلت إجازة ${type} لـ ${emp ? emp.name : ''} يوم ${displayDate(f.date)}${r.updated ? ' — وشيت اليوم اتحدّث' : ''}`);
 }
 
-app.addEventListener('change', (ev) => {
+app.addEventListener('change', async (ev) => {
+  if (ev.target.id === 'machineFile') {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    state.machine = { fileName: file.name, sheets: [], sheetIndex: 0, mapping: null, result: null, error: '', busy: true };
+    render();
+    try {
+      const buf = await file.arrayBuffer();
+      const sheets = await parseWorkbook(buf, file.name);
+      if (!sheets.length) throw new Error('الملف فاضي أو مفيش فيه بيانات');
+      state.machine = {
+        fileName: file.name, sheets, sheetIndex: 0,
+        mapping: guessMapping(sheets[0].rows), result: null, error: '', busy: false
+      };
+    } catch (err) {
+      state.machine = { fileName: file.name, sheets: [], sheetIndex: 0, mapping: null, result: null, error: err.message, busy: false };
+    }
+    render();
+    return;
+  }
+
+  if (ev.target.id === 'mSheet') {
+    const i = Number(ev.target.value);
+    state.machine.sheetIndex = i;
+    state.machine.mapping = guessMapping(state.machine.sheets[i].rows);
+    state.machine.result = null;
+    render();
+    return;
+  }
+  if (ev.target.id === 'mName' || ev.target.id === 'mDate' || ev.target.id === 'mTime') {
+    const key = ev.target.id === 'mName' ? 'nameCol' : (ev.target.id === 'mDate' ? 'dateCol' : 'timeCol');
+    state.machine.mapping[key] = ev.target.value === 'combined' ? 'combined' : Number(ev.target.value);
+    state.machine.result = null;
+    render();
+    return;
+  }
+  if (ev.target.id === 'mStart') {
+    state.machine.mapping.dataStart = Math.max(0, (Number(ev.target.value) || 1) - 1);
+    state.machine.result = null;
+    render();
+    return;
+  }
+
   if (ev.target.id === 'leaveEmp') {
     state.leaveForm.employeeId = ev.target.value;
     state.leaveForm.date = '';
