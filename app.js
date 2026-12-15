@@ -1,7 +1,8 @@
 import {
   LEAVE_TYPES, WEEKDAYS_AR, WEEKDAYS_SHORT, parseTime, fmtTime, fmtDuration,
   isoDate, daysInMonthOf, monthLabelAr, employeeMonth, allEmployeesMonth,
-  findEmployeeByName, round2, dayInfo
+  findEmployeeByName, round2, dayInfo, leaveBalance, WEEK_ORDER, calendarOffset, weekdayOf,
+  isInertLeave
 } from './attendance.js';
 import { createStorage } from './storage.js';
 import { seedData } from './data.js';
@@ -17,7 +18,8 @@ let state = {
   sheetPreview: null,
   sheets: [],
   sheetCache: new Map(),
-  authMsg: ''
+  authMsg: '',
+  leaveForm: { employeeId: '', date: '', type: 'عارضة', note: '', editingId: null }
 };
 
 const app = document.getElementById('app');
@@ -79,7 +81,9 @@ function normalizeData(d) {
       start: e.start || '09:00',
       end: e.end || '17:00',
       salary: Number(e.salary) || 0,
-      graceMin: Number(e.graceMin) || 0
+      graceMin: Number(e.graceMin) || 0,
+      annualDays: e.annualDays === undefined ? 21 : Number(e.annualDays) || 0,
+      casualDays: e.casualDays === undefined ? 7 : Number(e.casualDays) || 0
     })) : base.employees,
     punches: Array.isArray(d.punches) ? d.punches.map((p) => ({
       employeeId: p.employeeId, date: p.date, in: p.in ?? '', out: p.out ?? '', note: p.note || ''
@@ -192,7 +196,7 @@ function parseHash() {
   const arg = rest.join('/');
   if (seg === 'emp' && arg) { state.view = 'employee'; state.empId = arg; return; }
   if (seg === 'q') { state.view = 'home'; state.query = arg; return; }
-  const known = ['home', 'month', 'data', 'sheets', 'settings'];
+  const known = ['home', 'month', 'data', 'leaves', 'sheets', 'settings'];
   if (known.includes(seg)) { state.view = seg; return; }
   state.view = 'home';
 }
@@ -215,7 +219,7 @@ function render() {
   });
   const views = {
     home: renderHome, employee: renderEmployee, month: renderMonth,
-    data: renderData, sheets: renderSheets, settings: renderSettings
+    data: renderData, leaves: renderLeaves, sheets: renderSheets, settings: renderSettings
   };
   app.innerHTML = (views[state.view] || renderHome)();
   setHash();
@@ -371,16 +375,7 @@ function renderEmployee() {
     </div>
   </section>
 
-  ${leaveRows ? `
-  <section class="card">
-    <div class="card-head"><h3>الإجازات في الشهر</h3></div>
-    <div class="table-wrap">
-      <table class="grid">
-        <thead><tr><th>النوع</th><th>عدد الأيام</th><th>الخصم</th></tr></thead>
-        <tbody>${leaveRows}</tbody>
-      </table>
-    </div>
-  </section>` : ''}
+  ${renderEmployeeLeaves(emp)}
 
   <section class="calc-note">
     <h4>الحساب بالتفصيل</h4>
@@ -415,7 +410,7 @@ function renderData() {
     <div class="card-head"><h3>الموظفين ومواعيدهم</h3><small>الراتب بالشهر، والسماحية بالدقايق</small></div>
     <div class="table-wrap">
       <table class="grid edit">
-        <thead><tr><th>الاسم</th><th>الحضور</th><th>الانصراف</th><th>الراتب</th><th>سماحية (د)</th><th></th></tr></thead>
+        <thead><tr><th>الاسم</th><th>الحضور</th><th>الانصراف</th><th>الراتب</th><th>سماحية (د)</th><th>إجازة سنوي</th><th>إجازة عارضة</th><th></th></tr></thead>
         <tbody>
           ${state.data.employees.map((e) => `
             <tr data-row="${esc(e.id)}">
@@ -424,6 +419,8 @@ function renderData() {
               <td><input data-f="end" value="${esc(e.end)}" placeholder="17:00"></td>
               <td><input data-f="salary" type="number" step="1" value="${esc(e.salary)}"></td>
               <td><input data-f="graceMin" type="number" step="1" value="${esc(e.graceMin)}"></td>
+              <td><input data-f="annualDays" type="number" step="1" value="${esc(e.annualDays)}"></td>
+              <td><input data-f="casualDays" type="number" step="1" value="${esc(e.casualDays)}"></td>
               <td><button class="link danger" data-del-emp="${esc(e.id)}">امسح</button></td>
             </tr>`).join('')}
         </tbody>
@@ -611,6 +608,187 @@ function renderSettings() {
   </section>`;
 }
 
+
+/* ---------------------------------------------------------------- الإجازات */
+
+function yearOf(month) { return Number(String(month).slice(0, 4)); }
+function dayOfWeek(iso) { return weekdayOf(iso); }
+
+// تقويم الشهر: أيام الأسبوع فوق، واليوم بيتختار بضغطة.
+function renderLeaveCalendar(month, selected, employeeId) {
+  const total = daysInMonthOf(month);
+  const s = state.data.settings;
+  const heads = WEEK_ORDER.map((d) => `<span class="cal-head">${WEEKDAYS_SHORT[d]}</span>`).join('');
+  const offset = calendarOffset(isoDate(month, 1));
+
+  let cells = '';
+  for (let i = 0; i < offset; i++) cells += '<span class="cal-cell blank"></span>';
+  for (let d = 1; d <= total; d++) {
+    const iso = isoDate(month, d);
+    const w = dayOfWeek(iso);
+    const isRest = (s.weekend || []).includes(w);
+    const leave = state.data.leaves.find((l) => l.employeeId === employeeId && l.date === iso);
+    const cls = ['cal-cell'];
+    if (isRest) cls.push('rest');
+    if (leave) cls.push('has-leave');
+    if (iso === selected) cls.push('sel');
+    const label = leave ? esc(leave.type) : esc(WEEKDAYS_AR[w]);
+    cells += `<button class="${cls.join(' ')}" data-pick-day="${iso}" title="${esc(displayDate(iso))} — ${label}">${d}${leave ? '<i>•</i>' : ''}</button>`;
+  }
+
+  return `
+  <div class="cal">
+    <div class="cal-month">${esc(monthLabelAr(month))}</div>
+    <div class="cal-heads">${heads}</div>
+    <div class="cal-grid">${cells}</div>
+    <p class="hint cal-legend">اضغط على اليوم اللي عايز تسجّل فيه الإجازة. الأيام الرمادية أيام راحة، والنقطة معناها فيه إجازة مسجلة.</p>
+  </div>`;
+}
+
+function renderLeaves() {
+  const s = state.data.settings;
+  const f = state.leaveForm;
+  const year = yearOf(s.month);
+  const emp = state.data.employees.find((e) => e.id === f.employeeId) || state.data.employees[0];
+  if (emp && f.employeeId !== emp.id) f.employeeId = emp.id;
+  const bal = emp ? leaveBalance(emp, state.data, year) : null;
+
+  const empOptions = state.data.employees.map((e) =>
+    `<option value="${esc(e.id)}" ${e.id === f.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+  const typeOptions = LEAVE_TYPES.map((t) =>
+    `<option value="${esc(t.name)}" ${t.name === f.type ? 'selected' : ''}>${esc(t.name)}${t.paid ? '' : ' — بيتخصم'}</option>`).join('');
+
+  return `
+  <section class="card">
+    <div class="card-head">
+      <h3>${f.editingId ? 'تعديل إجازة' : 'سجّل إجازة'}</h3>
+      <small>اختار اليوم من التقويم — مش محتاج تكتب تاريخ</small>
+    </div>
+    <div class="form-grid">
+      <label>الموظف<select id="leaveEmp">${empOptions}</select></label>
+      <label>نوع الإجازة<select id="leaveType">${typeOptions}</select></label>
+      <label>ملاحظة<input id="leaveNote" value="${esc(f.note)}" placeholder="اختياري"></label>
+    </div>
+    ${emp ? renderLeaveCalendar(s.month, f.date, emp.id) : '<p class="empty">ضيف موظف الأول من صفحة «البيانات».</p>'}
+    <div class="row-actions">
+      <button class="btn primary" id="saveLeave" ${f.date ? '' : 'disabled'}>${f.editingId ? 'احفظ التعديل' : 'سجّل الإجازة'}</button>
+      ${f.date
+        ? `<span class="hint">اليوم المختار: <b>${esc(displayDate(f.date))} — ${esc(WEEKDAYS_AR[dayOfWeek(f.date)])}</b></span>`
+        : '<span class="hint">اختار يوم من التقويم الأول.</span>'}
+      ${f.editingId ? '<button class="btn" id="cancelLeave">إلغاء</button>' : ''}
+    </div>
+    ${bal ? `<p class="hint">رصيد ${esc(emp.name)} سنة ${bal.year}: سنوي ${num(bal.annual.used)} من ${num(bal.annual.entitled)} (متبقي ${num(bal.annual.remaining)}) · عارضة ${num(bal.casual.used)} من ${num(bal.casual.entitled)} (متبقي ${num(bal.casual.remaining)})</p>` : ''}
+  </section>
+  ${renderAllLeaves(year)}
+  ${renderBalances(year)}`;
+}
+
+function renderAllLeaves(year) {
+  const rows = state.data.leaves
+    .filter((l) => Number(String(l.date).slice(0, 4)) === year)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return `
+  <section class="card">
+    <div class="card-head"><h3>الإجازات المسجلة ${year}</h3><small>${rows.length ? num(rows.length) + ' إجازة' : 'مفيش'}</small></div>
+    ${rows.length ? `<div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>التاريخ</th><th>اليوم</th><th>الموظف</th><th>النوع</th><th>الخصم</th><th>ملاحظات</th><th></th></tr></thead>
+        <tbody>${rows.map((l) => {
+          const emp = state.data.employees.find((e) => e.id === l.employeeId);
+          const paid = LEAVE_TYPES.find((t) => t.name === l.type)?.paid !== false;
+          const inert = isInertLeave(state.data, l);
+          return `<tr>
+            <td>${esc(displayDate(l.date))}</td>
+            <td>${esc(WEEKDAYS_SHORT[dayOfWeek(l.date)])}</td>
+            <td class="name">${esc(emp ? emp.name : '—')}</td>
+            <td><span class="status st-leave">${esc(l.type)}</span></td>
+            <td>${inert ? '<span class="hint">حضر اليوم — مش محسوبة</span>' : (paid ? 'بدون خصم' : '<span class="neg">بيتخصم</span>')}</td>
+            <td class="note">${esc(l.note)}</td>
+            <td>
+              <button class="link" data-edit-leave="${esc(l.employeeId)}|${esc(l.date)}">عدّل</button>
+              <button class="link danger" data-del-leave="${esc(l.employeeId)}|${esc(l.date)}">امسح</button>
+            </td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>` : '<p class="empty">مفيش إجازات مسجلة السنة دي. اختار يوم من التقويم فوق وسجّلها.</p>'}
+  </section>`;
+}
+
+function renderBalances(year) {
+  return `
+  <section class="card">
+    <div class="card-head"><h3>أرصدة الإجازات ${year}</h3><small>المستحق والمستخدم والمتبقي</small></div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr>
+          <th>الموظف</th>
+          <th>سنوي مستحق</th><th>سنوي مستخدم</th><th>سنوي متبقي</th>
+          <th>عارضة مستحق</th><th>عارضة مستخدم</th><th>عارضة متبقي</th>
+          <th>مرضية</th><th>بدون أجر</th>
+        </tr></thead>
+        <tbody>${state.data.employees.map((e) => {
+          const b = leaveBalance(e, state.data, year);
+          const neg = (n) => (n < 0 ? 'class="neg"' : '');
+          return `<tr>
+            <td class="name">${esc(e.name)}</td>
+            <td>${num(b.annual.entitled)}</td><td>${num(b.annual.used)}</td>
+            <td ${neg(b.annual.remaining)}>${num(b.annual.remaining)}</td>
+            <td>${num(b.casual.entitled)}</td><td>${num(b.casual.used)}</td>
+            <td ${neg(b.casual.remaining)}>${num(b.casual.remaining)}</td>
+            <td>${num(b.sick)}</td><td>${num(b.unpaid)}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+// القسم اللي في صفحة الموظف: الرصيد + إجازاته + زرار «موعد الإجازة».
+function renderEmployeeLeaves(emp) {
+  const year = yearOf(state.data.settings.month);
+  const b = leaveBalance(emp, state.data, year);
+  const rows = state.data.leaves
+    .filter((l) => l.employeeId === emp.id && Number(String(l.date).slice(0, 4)) === year)
+    .sort((a, c) => c.date.localeCompare(a.date));
+
+  return `
+  <section class="card">
+    <div class="card-head">
+      <h3>الإجازات والرصيد — ${year}</h3>
+      <button class="btn small primary" data-new-leave="${esc(emp.id)}">+ موعد الإجازة</button>
+    </div>
+    <div class="kpis leave-kpis">
+      <div class="kpi"><span>سنوي متبقي</span><b>${num(b.annual.remaining)}</b></div>
+      <div class="kpi"><span>سنوي مستخدم</span><b>${num(b.annual.used)} من ${num(b.annual.entitled)}</b></div>
+      <div class="kpi"><span>عارضة متبقي</span><b>${num(b.casual.remaining)}</b></div>
+      <div class="kpi"><span>عارضة مستخدم</span><b>${num(b.casual.used)} من ${num(b.casual.entitled)}</b></div>
+      <div class="kpi"><span>مرضية</span><b>${num(b.sick)}</b></div>
+      <div class="kpi"><span>بدون أجر</span><b>${num(b.unpaid)}</b></div>
+    </div>
+    ${rows.length ? `<div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>التاريخ</th><th>اليوم</th><th>النوع</th><th>الخصم</th><th>ملاحظات</th><th></th></tr></thead>
+        <tbody>${rows.map((l) => {
+          const paid = LEAVE_TYPES.find((t) => t.name === l.type)?.paid !== false;
+          const inert = isInertLeave(state.data, l);
+          return `<tr>
+            <td>${esc(displayDate(l.date))}</td>
+            <td>${esc(WEEKDAYS_SHORT[dayOfWeek(l.date)])}</td>
+            <td><span class="status st-leave">${esc(l.type)}</span></td>
+            <td>${inert ? '<span class="hint">حضر اليوم — مش محسوبة</span>' : (paid ? 'بدون خصم' : '<span class="neg">بيتخصم</span>')}</td>
+            <td class="note">${esc(l.note)}</td>
+            <td>
+              <button class="link" data-edit-leave="${esc(l.employeeId)}|${esc(l.date)}">عدّل</button>
+              <button class="link danger" data-del-leave="${esc(l.employeeId)}|${esc(l.date)}">امسح</button>
+            </td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>` : '<p class="hint">مفيش إجازات مسجلة للموظف ده السنة دي. اضغط «+ موعد الإجازة» واختار اليوم من التقويم.</p>'}
+  </section>`;
+}
+
 /* ---------------------------------------------------------------- events */
 
 document.getElementById('tabs').addEventListener('click', (ev) => {
@@ -660,6 +838,49 @@ app.addEventListener('click', async (ev) => {
 
   const chip = ev.target.closest('[data-filter]');
   if (chip) { state.dayFilter = chip.dataset.filter; render(); return; }
+
+  /* -------- الإجازات */
+  const pick = ev.target.closest('[data-pick-day]');
+  if (pick) { state.leaveForm.date = pick.dataset.pickDay; render(); return; }
+
+  const newLeave = ev.target.closest('[data-new-leave]');
+  if (newLeave) {
+    state.leaveForm = { employeeId: newLeave.dataset.newLeave, date: '', type: 'عارضة', note: '', editingId: null };
+    state.view = 'leaves';
+    render();
+    return;
+  }
+
+  const editLeave = ev.target.closest('[data-edit-leave]');
+  if (editLeave) {
+    const [employeeId, date] = editLeave.dataset.editLeave.split('|');
+    const found = state.data.leaves.find((x) => x.employeeId === employeeId && x.date === date);
+    if (found) {
+      state.leaveForm = { employeeId, date, type: found.type, note: found.note || '', editingId: `${employeeId}|${date}` };
+      state.view = 'leaves';
+      render();
+    }
+    return;
+  }
+
+  const delLeave = ev.target.closest('[data-del-leave]');
+  if (delLeave) {
+    const [employeeId, date] = delLeave.dataset.delLeave.split('|');
+    state.data.leaves = state.data.leaves.filter((x) => !(x.employeeId === employeeId && x.date === date));
+    persist();
+    await afterSheetsChanged();
+    render();
+    toast('الإجازة اتمسحت');
+    return;
+  }
+
+  if (ev.target.id === 'cancelLeave') {
+    state.leaveForm = { ...state.leaveForm, editingId: null, date: '', note: '' };
+    render();
+    return;
+  }
+
+  if (ev.target.id === 'saveLeave') { await saveLeave(); return; }
 
   /* -------- Firebase login */
   if (ev.target.id === 'fbSignIn') {
@@ -711,7 +932,7 @@ app.addEventListener('click', async (ev) => {
   }
 
   if (ev.target.id === 'addEmp') {
-    state.data.employees.push({ id: 'e' + Date.now().toString(36), name: 'موظف جديد', start: '09:00', end: '17:00', salary: 5000, graceMin: 0 });
+    state.data.employees.push({ id: 'e' + Date.now().toString(36), name: 'موظف جديد', start: '09:00', end: '17:00', salary: 5000, graceMin: 0, annualDays: 21, casualDays: 7 });
     persist(); render(); return;
   }
 
@@ -721,7 +942,7 @@ app.addEventListener('click', async (ev) => {
       if (!emp) return;
       tr.querySelectorAll('input[data-f]').forEach((inp) => {
         const f = inp.dataset.f;
-        emp[f] = (f === 'salary' || f === 'graceMin') ? Number(inp.value) || 0 : inp.value.trim();
+        emp[f] = ['salary', 'graceMin', 'annualDays', 'casualDays'].includes(f) ? Number(inp.value) || 0 : inp.value.trim();
       });
     });
     persist();
@@ -869,6 +1090,40 @@ app.addEventListener('change', (ev) => {
       }
     };
     reader.readAsText(file);
+  }
+});
+
+async function saveLeave() {
+  const f = state.leaveForm;
+  const empSel = document.getElementById('leaveEmp');
+  const typeSel = document.getElementById('leaveType');
+  const noteEl = document.getElementById('leaveNote');
+  const employeeId = empSel ? empSel.value : f.employeeId;
+  const type = typeSel ? typeSel.value : f.type;
+  const note = noteEl ? noteEl.value.trim() : '';
+  if (!employeeId) { toast('اختار الموظف.'); return; }
+  if (!f.date) { toast('اختار اليوم من التقويم.'); return; }
+
+  if (f.editingId) {
+    const [oldEmp, oldDate] = f.editingId.split('|');
+    state.data.leaves = state.data.leaves.filter((x) => !(x.employeeId === oldEmp && x.date === oldDate));
+  }
+  state.data.leaves = state.data.leaves.filter((x) => !(x.employeeId === employeeId && x.date === f.date));
+  state.data.leaves.push({ employeeId, date: f.date, type, note });
+
+  persist();
+  const r = await afterSheetsChanged();
+  const emp = state.data.employees.find((e) => e.id === employeeId);
+  state.leaveForm = { employeeId, date: '', type, note: '', editingId: null };
+  render();
+  toast(`اتسجلت إجازة ${type} لـ ${emp ? emp.name : ''} يوم ${displayDate(f.date)}${r.updated ? ' — وشيت اليوم اتحدّث' : ''}`);
+}
+
+app.addEventListener('change', (ev) => {
+  if (ev.target.id === 'leaveEmp') {
+    state.leaveForm.employeeId = ev.target.value;
+    state.leaveForm.date = '';
+    render();
   }
 });
 
