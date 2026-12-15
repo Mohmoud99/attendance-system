@@ -78,15 +78,15 @@ function persist() {
 
 function normalizeData(d) {
   const base = clone(seedData);
-  if (!d || typeof d !== 'object') return base;
+  const src = d && typeof d === 'object' ? d : base;
   return {
     settings: {
       companyName: 'شركتي',
       carryCap: 6,
       ...base.settings,
-      ...(d.settings || {})
+      ...(src.settings || {})
     },
-    employees: Array.isArray(d.employees) ? d.employees.map((e, i) => ({
+    employees: (Array.isArray(src.employees) && src.employees.length ? src.employees : base.employees).map((e, i) => ({
       id: e.id || 'e' + (i + 1),
       name: String(e.name || '').trim(),
       start: e.start || '09:00',
@@ -95,13 +95,15 @@ function normalizeData(d) {
       graceMin: Number(e.graceMin) || 0,
       annualDays: e.annualDays === undefined ? 21 : Number(e.annualDays) || 0,
       casualDays: e.casualDays === undefined ? 7 : Number(e.casualDays) || 0,
+      code: e.code === undefined || e.code === null || e.code === '' ? String(i + 1).padStart(3, '0') : String(e.code),
+      restDay: e.restDay === undefined || e.restDay === null || e.restDay === '' ? '' : String(Number(e.restDay)),
       carriedAnnual: Number(e.carriedAnnual) || 0,
       carriedCasual: Number(e.carriedCasual) || 0
-    })) : base.employees,
-    punches: Array.isArray(d.punches) ? d.punches.map((p) => ({
+    })),
+    punches: Array.isArray(src.punches) ? src.punches.map((p) => ({
       employeeId: p.employeeId, date: p.date, in: p.in ?? '', out: p.out ?? '', note: p.note || ''
     })) : [],
-    leaves: Array.isArray(d.leaves) ? d.leaves.map((l) => ({
+    leaves: Array.isArray(src.leaves) ? src.leaves.map((l) => ({
       employeeId: l.employeeId, date: l.date, type: l.type || 'عارضة', note: l.note || ''
     })) : []
   };
@@ -423,22 +425,44 @@ function renderMonth() {
 }
 
 function renderData() {
+  const s = state.data.settings;
+  const year = yearOf(s.month);
+  const rows = state.data.employees.map((e) => ({
+    e,
+    m: employeeMonth(e, state.data),
+    b: leaveBalance(e, state.data, year)
+  }));
+
+  const restOptions = (cur) => `<option value="" ${cur === '' ? 'selected' : ''}>زي الحساب</option>`
+    + WEEKDAYS_AR.map((n, i) =>
+      `<option value="${i}" ${String(cur) === String(i) ? 'selected' : ''}>${esc(n)}</option>`).join('');
+
   return `
   <section class="card">
-    <div class="card-head"><h3>الموظفين ومواعيدهم</h3><small>الراتب بالشهر، والسماحية بالدقايق</small></div>
+    <div class="card-head"><h3>الموظفين ومواعيدهم</h3><small>${esc(monthLabelAr(s.month))} — التأخير والغياب محسوبين للشهر ده</small></div>
     <div class="table-wrap">
       <table class="grid edit">
-        <thead><tr><th>الاسم</th><th>الحضور</th><th>الانصراف</th><th>الراتب</th><th>سماحية (د)</th><th>إجازة سنوي</th><th>إجازة عارضة</th><th></th></tr></thead>
+        <thead><tr>
+          <th>الكود</th><th>الاسم</th><th>الحضور</th><th>الانصراف</th>
+          <th>تأخير</th><th>غياب</th><th>راتب</th>
+          <th>إجازة أسبوعية</th><th>إجازة عارضة</th><th>مرضي</th><th></th>
+        </tr></thead>
         <tbody>
-          ${state.data.employees.map((e) => `
+          ${rows.map(({ e, m, b }) => `
             <tr data-row="${esc(e.id)}">
-              <td><input data-f="name" value="${esc(e.name)}"></td>
-              <td><input data-f="start" value="${esc(e.start)}" placeholder="09:00"></td>
-              <td><input data-f="end" value="${esc(e.end)}" placeholder="17:00"></td>
-              <td><input data-f="salary" type="number" step="1" value="${esc(e.salary)}"></td>
-              <td><input data-f="graceMin" type="number" step="1" value="${esc(e.graceMin)}"></td>
-              <td><input data-f="annualDays" type="number" step="1" value="${esc(e.annualDays)}"></td>
-              <td><input data-f="casualDays" type="number" step="1" value="${esc(e.casualDays)}"></td>
+              <td><input class="w-code" data-emp="${esc(e.id)}" data-emp-field="code" value="${esc(e.code || '')}"></td>
+              <td><input data-emp="${esc(e.id)}" data-emp-field="name" value="${esc(e.name)}"></td>
+              <td><input data-emp="${esc(e.id)}" data-emp-field="start" value="${esc(e.start)}" placeholder="09:00"></td>
+              <td><input data-emp="${esc(e.id)}" data-emp-field="end" value="${esc(e.end)}" placeholder="17:00"></td>
+              <td class="num">${m.lateMin ? fmtDuration(m.lateMin) : '—'}</td>
+              <td class="num">${m.absentDays ? num(m.absentDays) + ' يوم' : '—'}</td>
+              <td><input data-emp="${esc(e.id)}" data-emp-field="salary" type="number" step="1" value="${esc(e.salary)}"></td>
+              <td><select data-emp="${esc(e.id)}" data-emp-field="restDay">${restOptions(e.restDay)}</select></td>
+              <td>
+                <input class="w-num" data-emp="${esc(e.id)}" data-emp-field="casualDays" type="number" step="1" value="${esc(e.casualDays)}">
+                <small class="cell-note">متبقي ${num(b.casual.remaining)}</small>
+              </td>
+              <td class="num">${num(b.sick)} يوم</td>
               <td><button class="link danger" data-del-emp="${esc(e.id)}">امسح</button></td>
             </tr>`).join('')}
         </tbody>
@@ -448,6 +472,26 @@ function renderData() {
       <button class="btn" id="addEmp">+ ضيف موظف</button>
       <button class="btn primary" id="saveEmps">حفظ التعديلات</button>
     </div>
+    <p class="hint">التأخير والغياب و«متبقي عارضة» و«مرضي» أرقام محسوبة من البصمات والإجازات — بتتغير لوحدها. اللي بتكتبه بنفسك: الكود، الاسم، المواعيد، الراتب، يوم الإجازة الأسبوعية (بيتضاف على أيام راحة الحساب)، ورصيد العارضة.</p>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>إعدادات تانية لكل موظف</h3><small>بتتحفظ بنفس زرار الحفظ اللي فوق</small></div>
+    <div class="table-wrap">
+      <table class="grid edit">
+        <thead><tr><th>الكود</th><th>الاسم</th><th>سماحية (دقايق)</th><th>إجازة سنوي (أيام)</th></tr></thead>
+        <tbody>
+          ${rows.map(({ e }) => `<tr>
+            <td class="code-cell">${esc(e.code || '—')}</td>
+            <td class="name">${esc(e.name)}</td>
+            <td><input class="w-num" data-emp="${esc(e.id)}" data-emp-field="graceMin" type="number" step="1" value="${esc(e.graceMin)}"></td>
+            <td><input class="w-num" data-emp="${esc(e.id)}" data-emp-field="annualDays" type="number" step="1" value="${esc(e.annualDays)}"></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="row-actions"><button class="btn primary" id="saveEmps2">حفظ التعديلات</button></div>
+    <p class="hint">السماحية: الدقايق المسموحة قبل ما التأخير يتحسب. إجازة سنوي: رصيد السنة لكل موظف.</p>
   </section>
 
   <section class="card">
@@ -1409,18 +1453,22 @@ app.addEventListener('click', async (ev) => {
   }
 
   if (ev.target.id === 'addEmp') {
-    state.data.employees.push({ id: 'e' + Date.now().toString(36), name: 'موظف جديد', start: '09:00', end: '17:00', salary: 5000, graceMin: 0, annualDays: 21, casualDays: 7 });
+    const used = state.data.employees.map((e) => Number(e.code)).filter((n) => Number.isFinite(n));
+    const nextCode = String((used.length ? Math.max(...used) : state.data.employees.length) + 1).padStart(3, '0');
+    state.data.employees.push({
+      id: 'e' + Date.now().toString(36), code: nextCode, name: 'موظف جديد', start: '09:00', end: '17:00',
+      salary: 5000, graceMin: 0, annualDays: 21, casualDays: 7, restDay: ''
+    });
     persist(); render(); return;
   }
 
-  if (ev.target.id === 'saveEmps') {
-    app.querySelectorAll('tr[data-row]').forEach((tr) => {
-      const emp = state.data.employees.find((e) => e.id === tr.dataset.row);
+  if (ev.target.id === 'saveEmps' || ev.target.id === 'saveEmps2') {
+    const numeric = ['salary', 'graceMin', 'annualDays', 'casualDays'];
+    app.querySelectorAll('[data-emp-field]').forEach((inp) => {
+      const emp = state.data.employees.find((e) => e.id === inp.dataset.emp);
       if (!emp) return;
-      tr.querySelectorAll('input[data-f]').forEach((inp) => {
-        const f = inp.dataset.f;
-        emp[f] = ['salary', 'graceMin', 'annualDays', 'casualDays'].includes(f) ? Number(inp.value) || 0 : inp.value.trim();
-      });
+      const f = inp.dataset.empField;
+      emp[f] = numeric.includes(f) ? Number(inp.value) || 0 : String(inp.value).trim();
     });
     persist();
     await afterSheetsChanged();
