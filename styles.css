@@ -312,3 +312,14 @@ textarea { resize: vertical; }
   body { background: #fff; }
   .card, .kpi, .emp-card { box-shadow: none; border: 1px solid #ddd; }
 }
+
+/* ---------------------------------------------------------- cloud card */
+.card.cloud { border-inline-start: 4px solid var(--brand-2); }
+.card.cloud.on { border-inline-start-color: var(--ok); }
+.auth-error {
+  color: var(--bad);
+  background: var(--bad-bg);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13.5px;
+}
