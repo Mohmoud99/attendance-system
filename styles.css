@@ -323,3 +323,31 @@ textarea { resize: vertical; }
   padding: 6px 10px;
   font-size: 13.5px;
 }
+
+/* ---------------------------------------------------------- تقويم الإجازات */
+.cal { margin: 12px 0 4px; }
+.cal-month { font-weight: 700; color: var(--brand); margin-bottom: 8px; }
+.cal-heads, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.cal-head { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.cal-cell {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cal-cell:hover { border-color: var(--brand-2); }
+.cal-cell.blank { border: 0; background: transparent; cursor: default; }
+.cal-cell.rest { background: #f1f3f7; color: var(--muted); }
+.cal-cell.has-leave { background: var(--info-bg); color: var(--info); font-weight: 600; }
+.cal-cell.sel { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
+.cal-cell i { position: absolute; bottom: 2px; font-size: 9px; font-style: normal; }
+.cal-legend { margin-top: 8px; }
+.leave-kpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
