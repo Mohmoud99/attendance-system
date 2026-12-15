@@ -20,7 +20,7 @@ let state = {
   sheets: [],
   sheetCache: new Map(),
   authMsg: '',
-  leaveForm: { employeeId: '', date: '', type: 'عارضة', note: '', editingId: null },
+  leaveForm: { employeeId: '', date: '', type: '', note: '', editingId: null },
   printEmp: null,
   carryReport: '',
   machine: { fileName: '', sheets: [], sheetIndex: 0, mapping: null, result: null, error: '', busy: false }
@@ -738,7 +738,9 @@ function renderLeaveCalendar(month, selected, employeeId) {
     const iso = isoDate(month, d);
     const w = dayOfWeek(iso);
     const isRest = (s.weekend || []).includes(w);
-    const leave = state.data.leaves.find((l) => l.employeeId === employeeId && l.date === iso);
+    const leave = employeeId
+      ? state.data.leaves.find((l) => l.employeeId === employeeId && l.date === iso)
+      : state.data.leaves.find((l) => l.date === iso);
     const cls = ['cal-cell'];
     if (isRest) cls.push('rest');
     if (leave) cls.push('has-leave');
@@ -760,14 +762,16 @@ function renderLeaves() {
   const s = state.data.settings;
   const f = state.leaveForm;
   const year = yearOf(s.month);
-  const emp = state.data.employees.find((e) => e.id === f.employeeId) || state.data.employees[0];
-  if (emp && f.employeeId !== emp.id) f.employeeId = emp.id;
+  const emp = f.employeeId ? state.data.employees.find((e) => e.id === f.employeeId) : null;
   const bal = emp ? leaveBalance(emp, state.data, year) : null;
+  const ready = Boolean(f.employeeId && f.type);
 
-  const empOptions = state.data.employees.map((e) =>
-    `<option value="${esc(e.id)}" ${e.id === f.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
-  const typeOptions = LEAVE_TYPES.map((t) =>
-    `<option value="${esc(t.name)}" ${t.name === f.type ? 'selected' : ''}>${esc(t.name)}${t.paid ? '' : ' — بيتخصم'}</option>`).join('');
+  const empOptions = `<option value="" ${f.employeeId ? '' : 'selected'}>كل الموظفين</option>`
+    + state.data.employees.map((e) =>
+      `<option value="${esc(e.id)}" ${e.id === f.employeeId ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+  const typeOptions = `<option value="" ${f.type ? '' : 'selected'}>كل الأنواع</option>`
+    + LEAVE_TYPES.map((t) =>
+      `<option value="${esc(t.name)}" ${t.name === f.type ? 'selected' : ''}>${esc(t.name)}${t.paid ? '' : ' — بيتخصم'}</option>`).join('');
 
   return `
   <section class="card">
@@ -782,25 +786,36 @@ function renderLeaves() {
     </div>
     ${emp ? renderLeaveCalendar(s.month, f.date, emp.id) : '<p class="empty">ضيف موظف الأول من صفحة «البيانات».</p>'}
     <div class="row-actions">
-      <button class="btn primary" id="saveLeave" ${f.date ? '' : 'disabled'}>${f.editingId ? 'احفظ التعديل' : 'سجّل الإجازة'}</button>
+      <button class="btn primary" id="saveLeave" ${f.date && ready ? '' : 'disabled'}>${f.editingId ? 'احفظ التعديل' : 'سجّل الإجازة'}</button>
       ${f.date
         ? `<span class="hint">اليوم المختار: <b>${esc(displayDate(f.date))} — ${esc(WEEKDAYS_AR[dayOfWeek(f.date)])}</b></span>`
         : '<span class="hint">اختار يوم من التقويم الأول.</span>'}
       ${f.editingId ? '<button class="btn" id="cancelLeave">إلغاء</button>' : ''}
     </div>
+    ${ready ? '' : '<p class="hint">اختار الموظف ونوع الإجازة الأول عشان تسجّل. القايمة والأرصدة تحت بتتغير على حسب اختيارك.</p>'}
     ${bal ? `<p class="hint">رصيد ${esc(emp.name)} سنة ${bal.year}: سنوي ${num(bal.annual.used)} من ${num(bal.annual.entitled)} (متبقي ${num(bal.annual.remaining)}) · عارضة ${num(bal.casual.used)} من ${num(bal.casual.entitled)} (متبقي ${num(bal.casual.remaining)})</p>` : ''}
   </section>
-  ${renderAllLeaves(year)}
-  ${renderBalances(year)}`;
+  ${renderAllLeaves(year, { employeeId: f.employeeId, type: f.type })}
+  ${renderBalances(year, { employeeId: f.employeeId, type: f.type })}`;
 }
 
-function renderAllLeaves(year) {
+function renderAllLeaves(year, filter = {}) {
+  const empSel = filter.employeeId ? state.data.employees.find((e) => e.id === filter.employeeId) : null;
+  const typeSel = filter.type || '';
   const rows = state.data.leaves
     .filter((l) => Number(String(l.date).slice(0, 4)) === year)
+    .filter((l) => (empSel ? l.employeeId === empSel.id : true))
+    .filter((l) => (typeSel ? l.type === typeSel : true))
     .sort((a, b) => b.date.localeCompare(a.date));
+
+  const scope = [empSel ? empSel.name : 'كل الموظفين', typeSel || 'كل الأنواع'].join(' · ');
+
   return `
   <section class="card">
-    <div class="card-head"><h3>الإجازات المسجلة ${year}</h3><small>${rows.length ? num(rows.length) + ' إجازة' : 'مفيش'}</small></div>
+    <div class="card-head">
+      <h3>الإجازات المسجلة ${year}</h3>
+      <small>${esc(scope)} — ${rows.length ? num(rows.length) + ' إجازة' : 'مفيش'}</small>
+    </div>
     ${rows.length ? `<div class="table-wrap">
       <table class="grid">
         <thead><tr><th>التاريخ</th><th>اليوم</th><th>الموظف</th><th>النوع</th><th>الخصم</th><th>ملاحظات</th><th></th></tr></thead>
@@ -822,32 +837,65 @@ function renderAllLeaves(year) {
           </tr>`;
         }).join('')}</tbody>
       </table>
-    </div>` : '<p class="empty">مفيش إجازات مسجلة السنة دي. اختار يوم من التقويم فوق وسجّلها.</p>'}
+    </div>` : `<p class="empty">مفيش إجازات ${esc(scope)} في ${year}. جرّب تغيّر الموظف أو النوع، أو اختار يوم من التقويم فوق وسجّلها.</p>`}
   </section>`;
 }
 
-function renderBalances(year) {
+function renderBalances(year, filter = {}) {
+  const empSel = filter.employeeId ? state.data.employees.find((e) => e.id === filter.employeeId) : null;
+  const typeSel = filter.type || '';
+
+  if (empSel) {
+    const b = leaveBalance(empSel, state.data, year);
+    const one = (pack, label) => `
+      <div class="kpi ${pack.remaining <= 0 ? 'bad' : ''}">
+        <span>${esc(label)} متبقي</span>
+        <b>${num(pack.remaining)}</b>
+        <small>مستحق ${num(pack.total)}${pack.carried ? ` (منهم ${num(pack.carried)} مرحّل)` : ''} · مستخدم ${num(pack.used)}</small>
+      </div>`;
+    const showAnnual = !typeSel || typeSel === 'سنوية';
+    const showCasual = !typeSel || typeSel === 'عارضة';
+
+    return `
+    <section class="card highlight">
+      <div class="card-head">
+        <h3>رصيد ${esc(empSel.name)} — ${year}</h3>
+        <small>${esc(typeSel || 'كل الأنواع')}</small>
+      </div>
+      <div class="kpis leave-kpis">
+        ${showAnnual ? one(b.annual, 'سنوي') : ''}
+        ${showCasual ? one(b.casual, 'عارضة') : ''}
+        ${!typeSel || typeSel === 'مرضية' ? `<div class="kpi"><span>مرضية</span><b>${num(b.sick)}</b><small>أيام مسجلة</small></div>` : ''}
+        ${!typeSel || typeSel === 'بدون أجر' ? `<div class="kpi"><span>بدون أجر</span><b>${num(b.unpaid)}</b><small>أيام مسجلة</small></div>` : ''}
+      </div>
+    </section>`;
+  }
+
+  const hi = (t) => (typeSel === t ? 'class="hl"' : '');
   return `
   <section class="card">
-    <div class="card-head"><h3>أرصدة الإجازات ${year}</h3><small>المستحق والمستخدم والمتبقي</small></div>
+    <div class="card-head">
+      <h3>أرصدة الإجازات ${year}</h3>
+      <small>${typeSel ? `العمود المختار: ${esc(typeSel)}` : 'كل الموظفين'}</small>
+    </div>
     <div class="table-wrap">
       <table class="grid">
         <thead><tr>
           <th>الموظف</th>
-          <th>سنوي مستحق</th><th>سنوي مستخدم</th><th>سنوي متبقي</th>
-          <th>عارضة مستحق</th><th>عارضة مستخدم</th><th>عارضة متبقي</th>
-          <th>مرضية</th><th>بدون أجر</th>
+          <th ${hi('سنوية')}>سنوي مستحق</th><th ${hi('سنوية')}>سنوي مستخدم</th><th ${hi('سنوية')}>سنوي متبقي</th>
+          <th ${hi('عارضة')}>عارضة مستحق</th><th ${hi('عارضة')}>عارضة مستخدم</th><th ${hi('عارضة')}>عارضة متبقي</th>
+          <th ${hi('مرضية')}>مرضية</th><th ${hi('بدون أجر')}>بدون أجر</th>
         </tr></thead>
         <tbody>${state.data.employees.map((e) => {
           const b = leaveBalance(e, state.data, year);
           const neg = (n) => (n < 0 ? 'class="neg"' : '');
           return `<tr>
             <td class="name">${esc(e.name)}</td>
-            <td>${num(b.annual.entitled)}</td><td>${num(b.annual.used)}</td>
-            <td ${neg(b.annual.remaining)}>${num(b.annual.remaining)}</td>
-            <td>${num(b.casual.entitled)}</td><td>${num(b.casual.used)}</td>
-            <td ${neg(b.casual.remaining)}>${num(b.casual.remaining)}</td>
-            <td>${num(b.sick)}</td><td>${num(b.unpaid)}</td>
+            <td ${hi('سنوية')}>${num(b.annual.total)}</td><td ${hi('سنوية')}>${num(b.annual.used)}</td>
+            <td ${hi('سنوية')} ${neg(b.annual.remaining)}>${num(b.annual.remaining)}</td>
+            <td ${hi('عارضة')}>${num(b.casual.total)}</td><td ${hi('عارضة')}>${num(b.casual.used)}</td>
+            <td ${hi('عارضة')} ${neg(b.casual.remaining)}>${num(b.casual.remaining)}</td>
+            <td ${hi('مرضية')}>${num(b.sick)}</td><td ${hi('بدون أجر')}>${num(b.unpaid)}</td>
           </tr>`;
         }).join('')}</tbody>
       </table>
@@ -1461,8 +1509,9 @@ async function saveLeave() {
   const employeeId = empSel ? empSel.value : f.employeeId;
   const type = typeSel ? typeSel.value : f.type;
   const note = noteEl ? noteEl.value.trim() : '';
-  if (!employeeId) { toast('اختار الموظف.'); return; }
-  if (!f.date) { toast('اختار اليوم من التقويم.'); return; }
+  if (!employeeId) { toast('اختار الموظف الأول.'); return; }
+  if (!type) { toast('اختار نوع الإجازة.'); return; }
+  if (!f.date) { toast('اختار يوم من التقويم.'); return; }
 
   if (f.editingId) {
     const [oldEmp, oldDate] = f.editingId.split('|');
@@ -1525,6 +1574,11 @@ app.addEventListener('change', async (ev) => {
   if (ev.target.id === 'leaveEmp') {
     state.leaveForm.employeeId = ev.target.value;
     state.leaveForm.date = '';
+    render();
+    return;
+  }
+  if (ev.target.id === 'leaveType') {
+    state.leaveForm.type = ev.target.value;
     render();
   }
 });
