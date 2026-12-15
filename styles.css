@@ -350,6 +350,32 @@ textarea { resize: vertical; }
 .cal-cell.sel { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
 .cal-cell i { position: absolute; bottom: 2px; font-size: 9px; font-style: normal; }
 .cal-legend { margin-top: 8px; }
+.cal-month { display: flex; align-items: center; gap: 8px; }
+.cal-month small { margin-inline-start: auto; font-weight: 400; color: var(--muted); }
+.cal-nav {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 8px;
+  color: var(--brand);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cal-nav:hover { border-color: var(--brand-2); background: var(--info-bg); }
+.cal-cell.has-sheet { background: var(--info-bg); color: var(--info); font-weight: 700; }
+.cal-cell.no-sheet { color: var(--muted); background: #fbfcfe; }
+#daySheet { scroll-margin-top: 145px; }
+.cal.compact .cal-cell { aspect-ratio: auto; height: 42px; font-size: 13px; }
+.cal.compact .cal-cell i { bottom: 1px; }
+.cal.compact .cal-heads { margin-bottom: 2px; }
+.cal-cell.no-sheet:hover { background: #f4f6fa; }
+.cal-cell.sel { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
 .leave-kpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
 
 /* ---------------------------------------------------------- لوحة الأرقام */
