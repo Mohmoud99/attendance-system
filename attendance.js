@@ -89,7 +89,10 @@ export function rates(emp, s) {
 export function dayInfo(emp, iso, punch, leave, s) {
   const dow = weekdayOf(iso);
   const dayNum = Number(iso.slice(8, 10));
-  const isRest = (s.weekend || []).includes(dow);
+  // يوم الراحة الأسبوعي للموظف بيتضاف على أيام راحة الحساب — مبيشيلش يوم شغال موجود.
+  const restDay = emp.restDay === undefined || emp.restDay === null || emp.restDay === ''
+    ? null : Number(emp.restDay);
+  const isRest = (s.weekend || []).includes(dow) || (restDay !== null && restDay === dow);
   const { dailyRate, minuteRate } = rates(emp, s);
   const base = {
     date: iso,
