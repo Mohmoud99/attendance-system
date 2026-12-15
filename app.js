@@ -14,7 +14,10 @@ let state = {
   empId: null,
   query: '',
   dayFilter: 'all',
-  sheetPreview: null
+  sheetPreview: null,
+  sheets: [],
+  sheetCache: new Map(),
+  authMsg: ''
 };
 
 const app = document.getElementById('app');
@@ -26,12 +29,11 @@ function money(n) {
   const v = Number(n) || 0;
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج.م';
 }
-function num(n) { return (Number(n) || 0).toLocaleString('en-US'); }
-// سعر الدقيقة صغير، فبينزل ٤ أرقام عشرية عشان الحساب يبان مطابق
 function moneyFine(n) {
   const v = Number(n) || 0;
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' ج.م';
 }
+function num(n) { return (Number(n) || 0).toLocaleString('en-US'); }
 function pad2(n) { return String(n).padStart(2, '0'); }
 function fmtDate(value) {
   const d = value instanceof Date ? value : new Date(value);
@@ -59,7 +61,7 @@ function toast(msg) {
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { t.hidden = true; }, 2800);
+  toast._t = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
 function persist() {
@@ -90,7 +92,6 @@ function normalizeData(d) {
 
 /* ---------------------------------------------------------------- الشيت اليومي */
 
-// شيت اليوم: كل موظف ونتيجته في اليوم ده بالفلوس.
 function buildDailySheet(data, iso) {
   const s = data.settings;
   const rows = [];
@@ -113,40 +114,38 @@ function buildDailySheet(data, iso) {
       note: d.note
     });
   }
-  const signature = JSON.stringify(rows);
   return {
     id: 'daily-' + iso,
     kind: 'daily',
     date: iso,
     name: 'شيت يوم ' + displayDate(iso),
     rows,
-    signature
+    signature: JSON.stringify(rows)
   };
 }
 
-// بيمشي على أيام الشهر اللي اتقفلت (لحد «آخر يوم محسوب»):
-// لو الشيت مش موجود بيعمله، ولو البيانات اتغيرت بعده بيحدّثه.
-function syncDailySheets() {
+// أي يوم اتقفل (لحد «آخر يوم محسوب») بياخد شيت لوحده، ولو بياناته اتغيرت بيتحدّث.
+async function syncDailySheets() {
   const s = state.data.settings;
   const total = daysInMonthOf(s.month);
   const last = Math.min(Number(s.lastComputedDay) || total, total);
+  const existing = new Map((await store.listSheets()).map((x) => [x.id, x]));
   let created = 0;
   let updated = 0;
 
   for (let day = 1; day <= last; day++) {
-    const iso = isoDate(s.month, day);
-    const sheet = buildDailySheet(state.data, iso);
+    const sheet = buildDailySheet(state.data, isoDate(s.month, day));
     if (!sheet.rows.length) continue;
-    const existing = store.getSheet(sheet.id);
-    if (!existing) {
-      store.saveSheet(sheet);
-      created++;
-    } else if (existing.signature !== sheet.signature) {
-      store.saveSheet(sheet);
-      updated++;
-    }
+    const found = existing.get(sheet.id);
+    if (!found) { await store.saveSheet(sheet); created++; }
+    else if (found.signature !== sheet.signature) { await store.saveSheet(sheet); updated++; }
   }
   return { created, updated };
+}
+
+async function refreshSheets() {
+  state.sheets = await store.listSheets();
+  state.sheetCache.clear();
 }
 
 function sheetToCsv(sheet) {
@@ -173,7 +172,6 @@ function toCsv(rows) {
     const s = String(v ?? '');
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  // BOM عشان إكسل يفتح العربي صح
   return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }
 
@@ -460,10 +458,40 @@ function renderData() {
   </section>`;
 }
 
+function renderCloudCard() {
+  if (!store.cloudAvailable) return '';
+  if (store.signedIn()) {
+    return `
+    <section class="card cloud on">
+      <div class="card-head">
+        <h3>الأرشيف على Firebase</h3>
+        <small>متصل باسم ${esc(store.accountEmail())}</small>
+      </div>
+      <p class="hint">الشيتات بتتحفظ على السحابة وتفضل معاك على أي جهاز. بيانات الموظفين والبصمات بتفضل على المتصفح.</p>
+      <div class="row-actions"><button class="btn" id="fbSignOut">خروج من الحساب</button></div>
+    </section>`;
+  }
+  return `
+  <section class="card cloud">
+    <div class="card-head">
+      <h3>الأرشيف على Firebase</h3>
+      <small>اختياري — من غيره الشيتات بتتحفظ على المتصفح بس</small>
+    </div>
+    <p class="hint">سجّل دخول بحساب الأرشيف اللي عملته في Firebase، والشيتات هتترفع وتفضل محفوظة. كل حاجة تانية بتشتغل من غير دخول.</p>
+    <div class="form-grid">
+      <label>الإيميل<input id="fbEmail" type="email" dir="ltr" autocomplete="username"></label>
+      <label>الباسورد<input id="fbPass" type="password" dir="ltr" autocomplete="current-password"></label>
+    </div>
+    <div class="row-actions">
+      <button class="btn primary" id="fbSignIn">دخول</button>
+      ${state.authMsg ? `<span class="auth-error">${esc(state.authMsg)}</span>` : ''}
+    </div>
+  </section>`;
+}
+
 function renderSheets() {
-  const sheets = store.listSheets();
-  const daily = sheets.filter((x) => x.kind === 'daily');
-  const snaps = sheets.filter((x) => x.kind !== 'daily');
+  const daily = state.sheets.filter((x) => x.kind === 'daily');
+  const snaps = state.sheets.filter((x) => x.kind !== 'daily');
   const preview = state.sheetPreview;
 
   const row = (a) => `
@@ -480,12 +508,13 @@ function renderSheets() {
     </div>`;
 
   return `
+  ${renderCloudCard()}
   <section class="card">
     <div class="card-head">
       <h3>شيتات الأيام</h3>
       <small>${daily.length ? num(daily.length) + ' شيت' : 'مفيش شيتات لسه'} · ${esc(store.label)}</small>
     </div>
-    <p class="hint">كل يوم بيتقفل، الموقع بيعمل شيت اليوم لوحده ويرفعه على التخزين. الشيت اللي هنا جاهز تفتحه أو تحمّله.</p>
+    <p class="hint">كل يوم بيتقفل، الموقع بيعمل شيت اليوم لوحده ويحفظه. الشيت اللي هنا جاهز تفتحه أو تحمّله.</p>
     ${daily.length ? `<div class="archive-list">${daily.map(row).join('')}</div>`
       : '<p class="empty">لسه مفيش شيتات. أي يوم لحد «آخر يوم محسوب» بيتعمل شيت له لوحده.</p>'}
   </section>
@@ -590,6 +619,7 @@ document.getElementById('tabs').addEventListener('click', (ev) => {
   state.view = btn.dataset.view;
   state.query = '';
   state.sheetPreview = null;
+  state.authMsg = '';
   render();
 });
 
@@ -605,7 +635,19 @@ app.addEventListener('input', (ev) => {
   }
 });
 
-app.addEventListener('click', (ev) => {
+async function afterSheetsChanged() {
+  try {
+    const r = await syncDailySheets();
+    await refreshSheets();
+    return r;
+  } catch (err) {
+    state.authMsg = err.message;
+    await refreshSheets().catch(() => {});
+    return { created: 0, updated: 0 };
+  }
+}
+
+app.addEventListener('click', async (ev) => {
   const empBtn = ev.target.closest('[data-emp]');
   if (empBtn) {
     state.empId = empBtn.dataset.emp;
@@ -619,13 +661,52 @@ app.addEventListener('click', (ev) => {
   const chip = ev.target.closest('[data-filter]');
   if (chip) { state.dayFilter = chip.dataset.filter; render(); return; }
 
+  /* -------- Firebase login */
+  if (ev.target.id === 'fbSignIn') {
+    const email = document.getElementById('fbEmail').value.trim();
+    const pass = document.getElementById('fbPass').value;
+    if (!email || !pass) { state.authMsg = 'اكتب الإيميل والباسورد.'; render(); return; }
+    state.authMsg = 'بيدخل…';
+    render();
+    try {
+      await store.signIn(email, pass);
+      const moved = await store.migrateLocalSheets();
+      const r = await syncDailySheets();
+      await refreshSheets();
+      state.authMsg = '';
+      render();
+      const bits = ['اتصلنا بـ Firebase'];
+      if (moved) bits.push(`رفعنا ${moved} شيت من المتصفح`);
+      if (r.created) bits.push(`${r.created} شيت جديد`);
+      toast(bits.join(' — '));
+    } catch (err) {
+      state.authMsg = err.message;
+      render();
+    }
+    return;
+  }
+
+  if (ev.target.id === 'fbSignOut') {
+    store.signOut();
+    state.sheetPreview = null;
+    state.authMsg = '';
+    await refreshSheets().catch(() => {});
+    render();
+    toast('خرجت من حساب Firebase');
+    return;
+  }
+
+  /* -------- employees */
   const del = ev.target.closest('[data-del-emp]');
   if (del) {
     const id = del.dataset.delEmp;
     state.data.employees = state.data.employees.filter((e) => e.id !== id);
     state.data.punches = state.data.punches.filter((p) => p.employeeId !== id);
     state.data.leaves = state.data.leaves.filter((l) => l.employeeId !== id);
-    persist(); syncDailySheets(); render(); toast('الموظف اتمسح');
+    persist();
+    await afterSheetsChanged();
+    render();
+    toast('الموظف اتمسح');
     return;
   }
 
@@ -643,14 +724,22 @@ app.addEventListener('click', (ev) => {
         emp[f] = (f === 'salary' || f === 'graceMin') ? Number(inp.value) || 0 : inp.value.trim();
       });
     });
-    persist(); syncDailySheets(); render(); toast('اتحفظ');
+    persist();
+    await afterSheetsChanged();
+    render();
+    toast('اتحفظ');
     return;
   }
 
   if (ev.target.id === 'importPunches') {
     const res = importPunchText(document.getElementById('punchPaste').value);
     document.getElementById('pasteResult').textContent = res.message;
-    if (res.added) { persist(); const r = syncDailySheets(); render(); toast(res.message + (r.updated ? ' — وشيت اليوم اتحدّث' : '')); }
+    if (res.added) {
+      persist();
+      const r = await afterSheetsChanged();
+      render();
+      toast(res.message + (r.updated ? ' — وشيت اليوم اتحدّث' : ''));
+    }
     return;
   }
 
@@ -660,61 +749,84 @@ app.addEventListener('click', (ev) => {
   }
 
   if (ev.target.id === 'archiveNow') {
-    const sheet = store.saveSheet({
-      kind: 'snapshot',
-      name: `نسخة ${monthLabelAr(state.data.settings.month)} — ${fmtDate(new Date())}`,
-      date: state.data.settings.month + '-01',
-      data: clone(state.data)
-    });
-    state.sheetPreview = null;
-    state.view = 'sheets';
-    render();
-    toast('اتحفظت نسخة كاملة');
+    try {
+      await store.saveSheet({
+        kind: 'snapshot',
+        name: `نسخة ${monthLabelAr(state.data.settings.month)} — ${fmtDate(new Date())}`,
+        date: state.data.settings.month + '-01',
+        data: clone(state.data)
+      });
+      await refreshSheets();
+      state.sheetPreview = null;
+      state.view = 'sheets';
+      render();
+      toast('اتحفظت نسخة كاملة');
+    } catch (err) {
+      toast(err.message);
+    }
     return;
   }
 
   if (ev.target.id === 'resetSeed') {
     state.data = clone(seedData);
     persist();
-    syncDailySheets();
+    await afterSheetsChanged();
     render();
     toast('رجعت لبيانات المثال');
     return;
   }
 
+  /* -------- sheets */
   const openS = ev.target.closest('[data-open-sheet]');
   if (openS) {
-    state.sheetPreview = store.getSheet(openS.dataset.openSheet);
-    render();
+    const id = openS.dataset.openSheet;
+    try {
+      let sheet = state.sheetCache.get(id);
+      if (!sheet) { sheet = await store.getSheet(id); if (sheet) state.sheetCache.set(id, sheet); }
+      state.sheetPreview = sheet || null;
+      if (!sheet) toast('الشيت مش موجود');
+      render();
+    } catch (err) { toast(err.message); }
     return;
   }
 
   const dl = ev.target.closest('[data-download-sheet]');
   if (dl) {
-    const sheet = store.getSheet(dl.dataset.downloadSheet);
-    if (sheet) downloadText(`${sheet.id}.csv`, sheetToCsv(sheet));
+    const id = dl.dataset.downloadSheet;
+    try {
+      let sheet = state.sheetCache.get(id);
+      if (!sheet) { sheet = await store.getSheet(id); if (sheet) state.sheetCache.set(id, sheet); }
+      if (sheet) downloadText(`${sheet.id}.csv`, sheetToCsv(sheet));
+    } catch (err) { toast(err.message); }
     return;
   }
 
   const delS = ev.target.closest('[data-del-sheet]');
   if (delS) {
-    store.removeSheet(delS.dataset.delSheet);
-    state.sheetPreview = null;
-    render(); toast('الشيت اتمسح');
+    try {
+      await store.removeSheet(delS.dataset.delSheet);
+      state.sheetPreview = null;
+      await refreshSheets();
+      render();
+      toast('الشيت اتمسح');
+    } catch (err) { toast(err.message); }
     return;
   }
 
   const restore = ev.target.closest('[data-restore-sheet]');
   if (restore) {
-    const sheet = store.getSheet(restore.dataset.restoreSheet);
-    if (sheet && sheet.data) {
-      state.data = normalizeData(sheet.data);
-      persist();
-      state.sheetPreview = null;
-      state.view = 'home';
-      render();
-      toast('البيانات اتحمّلت');
-    }
+    try {
+      let sheet = state.sheetCache.get(restore.dataset.restoreSheet);
+      if (!sheet) sheet = await store.getSheet(restore.dataset.restoreSheet);
+      if (sheet && sheet.data) {
+        state.data = normalizeData(sheet.data);
+        persist();
+        state.sheetPreview = null;
+        state.view = 'home';
+        render();
+        toast('البيانات اتحمّلت');
+      }
+    } catch (err) { toast(err.message); }
     return;
   }
 
@@ -730,7 +842,7 @@ app.addEventListener('click', (ev) => {
     s.lastComputedDay = Number(document.getElementById('setLast').value) || daysInMonthOf(s.month);
     s.weekend = [...app.querySelectorAll('[data-weekend]')].filter((c) => c.checked).map((c) => Number(c.dataset.weekend));
     persist();
-    const r = syncDailySheets();
+    const r = await afterSheetsChanged();
     render();
     toast(`الإعدادات اتحفظت${r.created ? ` — ${r.created} شيت يوم جديد` : ''}`);
     return;
@@ -742,13 +854,13 @@ app.addEventListener('change', (ev) => {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const parsed = JSON.parse(String(reader.result));
         if (!parsed || !Array.isArray(parsed.employees)) throw new Error('الملف مش فيه قايمة موظفين');
         state.data = normalizeData(parsed);
         persist();
-        syncDailySheets();
+        await afterSheetsChanged();
         state.view = 'home';
         render();
         toast('البيانات اتحمّلت من الملف');
@@ -795,20 +907,26 @@ function importPunchText(text) {
 function normalizeDate(raw) {
   const s = String(raw || '').trim();
   let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  if (m) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
   m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (m) return `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+  if (m) return `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
   return null;
 }
 
 /* ---------------------------------------------------------------- boot */
 
-function boot() {
+async function boot() {
   const saved = store.loadData();
   state.data = normalizeData(saved);
   if (!saved) persist();
-  syncDailySheets();
   parseHash();
+  render();
+  try {
+    await syncDailySheets();
+    await refreshSheets();
+  } catch (err) {
+    state.authMsg = err.message;
+  }
   render();
 }
 
