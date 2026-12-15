@@ -1,0 +1,810 @@
+import {
+  LEAVE_TYPES, WEEKDAYS_AR, WEEKDAYS_SHORT, parseTime, fmtTime, fmtDuration,
+  isoDate, daysInMonthOf, monthLabelAr, employeeMonth, allEmployeesMonth,
+  findEmployeeByName, round2, dayInfo
+} from './attendance.js';
+import { createStorage } from './storage.js';
+import { seedData } from './data.js';
+
+const store = createStorage();
+
+let state = {
+  data: null,
+  view: 'home',
+  empId: null,
+  query: '',
+  dayFilter: 'all',
+  sheetPreview: null
+};
+
+const app = document.getElementById('app');
+const monthLabel = document.getElementById('monthLabel');
+
+/* ---------------------------------------------------------------- helpers */
+
+function money(n) {
+  const v = Number(n) || 0;
+  return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج.م';
+}
+function num(n) { return (Number(n) || 0).toLocaleString('en-US'); }
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtDate(value) {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value ?? '');
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+function fmtDateTime(value) {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value ?? '');
+  return `${fmtDate(d)} — ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function displayDate(iso) {
+  const [y, m, d] = String(iso).split('-');
+  return `${Number(d)}/${Number(m)}/${y}`;
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.hidden = true; }, 2800);
+}
+
+function persist() {
+  if (!store.saveData(state.data)) toast('مش قادر أحفظ في المتصفح');
+}
+
+function normalizeData(d) {
+  const base = clone(seedData);
+  if (!d || typeof d !== 'object') return base;
+  return {
+    settings: { ...base.settings, ...(d.settings || {}) },
+    employees: Array.isArray(d.employees) ? d.employees.map((e, i) => ({
+      id: e.id || 'e' + (i + 1),
+      name: String(e.name || '').trim(),
+      start: e.start || '09:00',
+      end: e.end || '17:00',
+      salary: Number(e.salary) || 0,
+      graceMin: Number(e.graceMin) || 0
+    })) : base.employees,
+    punches: Array.isArray(d.punches) ? d.punches.map((p) => ({
+      employeeId: p.employeeId, date: p.date, in: p.in ?? '', out: p.out ?? '', note: p.note || ''
+    })) : [],
+    leaves: Array.isArray(d.leaves) ? d.leaves.map((l) => ({
+      employeeId: l.employeeId, date: l.date, type: l.type || 'عارضة', note: l.note || ''
+    })) : []
+  };
+}
+
+/* ---------------------------------------------------------------- الشيت اليومي */
+
+// شيت اليوم: كل موظف ونتيجته في اليوم ده بالفلوس.
+function buildDailySheet(data, iso) {
+  const s = data.settings;
+  const rows = [];
+  for (const emp of data.employees) {
+    const punch = data.punches.find((p) => p.employeeId === emp.id && p.date === iso);
+    const leave = data.leaves.find((l) => l.employeeId === emp.id && l.date === iso);
+    const d = dayInfo(emp, iso, punch, leave, s);
+    if (d.kind === 'rest' || d.kind === 'upcoming') continue;
+    rows.push({
+      name: emp.name,
+      in: d.inM !== null ? fmtTime(d.inM) : '',
+      out: d.outM !== null ? fmtTime(d.outM) : '',
+      hours: d.hours,
+      lateMin: d.lateMin,
+      otMin: d.otMin,
+      status: d.status,
+      deduction: d.deduction,
+      overtimePay: d.overtimePay,
+      net: round2(d.overtimePay - d.deduction),
+      note: d.note
+    });
+  }
+  const signature = JSON.stringify(rows);
+  return {
+    id: 'daily-' + iso,
+    kind: 'daily',
+    date: iso,
+    name: 'شيت يوم ' + displayDate(iso),
+    rows,
+    signature
+  };
+}
+
+// بيمشي على أيام الشهر اللي اتقفلت (لحد «آخر يوم محسوب»):
+// لو الشيت مش موجود بيعمله، ولو البيانات اتغيرت بعده بيحدّثه.
+function syncDailySheets() {
+  const s = state.data.settings;
+  const total = daysInMonthOf(s.month);
+  const last = Math.min(Number(s.lastComputedDay) || total, total);
+  let created = 0;
+  let updated = 0;
+
+  for (let day = 1; day <= last; day++) {
+    const iso = isoDate(s.month, day);
+    const sheet = buildDailySheet(state.data, iso);
+    if (!sheet.rows.length) continue;
+    const existing = store.getSheet(sheet.id);
+    if (!existing) {
+      store.saveSheet(sheet);
+      created++;
+    } else if (existing.signature !== sheet.signature) {
+      store.saveSheet(sheet);
+      updated++;
+    }
+  }
+  return { created, updated };
+}
+
+function sheetToCsv(sheet) {
+  if (sheet.kind === 'snapshot') {
+    const rows = [['الموظف', 'الراتب', 'أيام حضور', 'أيام غياب', 'دقايق تأخير', 'دقايق إضافي', 'خصومات', 'إضافي', 'الصافي']];
+    for (const m of allEmployeesMonth(sheet.data)) {
+      rows.push([
+        m.employee.name, m.employee.salary, m.presentDays, m.absentDays, m.lateMin, m.otMin,
+        m.totalDeduction.toFixed(2), m.overtimePay.toFixed(2), m.net.toFixed(2)
+      ]);
+    }
+    return toCsv(rows);
+  }
+  const rows = [['التاريخ', 'الموظف', 'الحضور', 'الانصراف', 'الساعات', 'تأخير (دقايق)', 'إضافي (دقايق)', 'الحالة', 'خصم اليوم', 'إضافي اليوم', 'الصافي اليومي', 'ملاحظات']];
+  for (const r of sheet.rows) {
+    rows.push([sheet.date, r.name, r.in, r.out, r.hours, r.lateMin, r.otMin, r.status,
+      r.deduction.toFixed(2), r.overtimePay.toFixed(2), r.net.toFixed(2), r.note]);
+  }
+  return toCsv(rows);
+}
+
+function toCsv(rows) {
+  const cell = (v) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  // BOM عشان إكسل يفتح العربي صح
+  return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
+}
+
+function downloadText(filename, text, mime = 'text/csv;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ---------------------------------------------------------------- routing */
+
+function parseHash() {
+  const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+  const [seg, ...rest] = h.split('/');
+  const arg = rest.join('/');
+  if (seg === 'emp' && arg) { state.view = 'employee'; state.empId = arg; return; }
+  if (seg === 'q') { state.view = 'home'; state.query = arg; return; }
+  const known = ['home', 'month', 'data', 'sheets', 'settings'];
+  if (known.includes(seg)) { state.view = seg; return; }
+  state.view = 'home';
+}
+
+function setHash() {
+  let h = '#/' + state.view;
+  if (state.view === 'employee' && state.empId) h = '#/emp/' + state.empId;
+  if (state.view === 'home' && state.query) h = '#/q/' + encodeURIComponent(state.query);
+  if (location.hash !== h) history.replaceState(null, '', h);
+}
+
+/* ---------------------------------------------------------------- views */
+
+function render() {
+  const s = state.data.settings;
+  monthLabel.textContent = `${monthLabelAr(s.month)} — ${state.data.employees.length} موظفين — ${store.label}`;
+  document.querySelectorAll('#tabs button').forEach((b) => {
+    const map = { employee: 'home' };
+    b.classList.toggle('active', b.dataset.view === (map[state.view] || state.view));
+  });
+  const views = {
+    home: renderHome, employee: renderEmployee, month: renderMonth,
+    data: renderData, sheets: renderSheets, settings: renderSettings
+  };
+  app.innerHTML = (views[state.view] || renderHome)();
+  setHash();
+  if (state.view === 'home') {
+    const inp = document.getElementById('searchInput');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
+}
+
+function renderHome() {
+  const q = state.query;
+  const matches = q ? findEmployeeByName(state.data, q) : state.data.employees;
+  const cards = matches.map((emp) => {
+    const m = employeeMonth(emp, state.data);
+    const leaveCount = Object.values(m.leaveDays || {}).reduce((a, b) => a + b, 0);
+    return `
+      <button class="emp-card" data-emp="${esc(emp.id)}">
+        <span class="emp-avatar">${esc(emp.name.slice(0, 1))}</span>
+        <span class="emp-main">
+          <strong>${esc(emp.name)}</strong>
+          <small>${esc(emp.start)} → ${esc(emp.end)} · راتب ${money(emp.salary)} · صافي ${money(m.net)}</small>
+        </span>
+        <span class="emp-tags">
+          <span class="tag ok">${num(m.presentDays)} حضور</span>
+          ${m.absentDays ? `<span class="tag bad">${num(m.absentDays)} غياب</span>` : ''}
+          ${m.lateMin ? `<span class="tag warn">${fmtDuration(m.lateMin)} تأخير</span>` : ''}
+          ${leaveCount ? `<span class="tag info">${num(leaveCount)} إجازة</span>` : ''}
+        </span>
+      </button>`;
+  }).join('');
+
+  return `
+  <section class="hero">
+    <h2>دوّر على اسم الموظف</h2>
+    <p>اكتب جزء من الاسم، وتشوف أيامه وغيابه وخصوماته بالتاريخ في الشهر كله.</p>
+    <div class="searchbox">
+      <input id="searchInput" type="search" value="${esc(q)}" placeholder="مثال: أحمد، منى، كريم…" autocomplete="off">
+    </div>
+    ${q && !matches.length ? '<p class="empty">مفيش موظف بالاسم ده. جرّب جزء من الاسم بس.</p>' : ''}
+  </section>
+  <section class="list">${cards || '<p class="empty">ضيف موظفين من صفحة «البيانات».</p>'}</section>
+  ${q ? '' : renderMonthTable()}`;
+}
+
+function renderMonthTable() {
+  const sums = allEmployeesMonth(state.data);
+  const s = state.data.settings;
+  return `
+  <section class="card">
+    <div class="card-head">
+      <h3>ملخص ${esc(monthLabelAr(s.month))}</h3>
+      <small>آخر يوم محسوب: ${num(s.lastComputedDay)}</small>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr>
+          <th>الموظف</th><th>حضور</th><th>غياب</th><th>إجازات</th>
+          <th>تأخير</th><th>إضافي</th><th>خصومات</th><th>فلوس الإضافي</th><th>الصافي</th>
+        </tr></thead>
+        <tbody>
+          ${sums.map((m) => `
+            <tr data-emp="${esc(m.employee.id)}" class="clickable">
+              <td class="name">${esc(m.employee.name)}</td>
+              <td>${num(m.presentDays)}</td>
+              <td>${m.absentDays ? `<span class="badge bad">${num(m.absentDays)}</span>` : '0'}</td>
+              <td>${num(Object.values(m.leaveDays || {}).reduce((a, b) => a + b, 0))}</td>
+              <td>${m.lateMin ? fmtDuration(m.lateMin) : '—'}</td>
+              <td>${m.otMin ? fmtDuration(m.otMin) : '—'}</td>
+              <td class="neg">${m.totalDeduction ? money(m.totalDeduction) : '—'}</td>
+              <td class="pos">${m.overtimePay ? money(m.overtimePay) : '—'}</td>
+              <td class="net">${money(m.net)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+function renderEmployee() {
+  const emp = state.data.employees.find((e) => e.id === state.empId);
+  if (!emp) { state.view = 'home'; return renderHome(); }
+  const m = employeeMonth(emp, state.data);
+  const s = state.data.settings;
+  const dailyRate = round2(emp.salary / s.daysInMonth);
+  const minuteRate = round2(dailyRate / (s.hoursPerDay * 60));
+
+  const filters = [['all', 'كل الأيام'], ['absent', 'الغياب'], ['late', 'التأخير'], ['leave', 'الإجازات'], ['money', 'الخصومات']];
+
+  const rows = m.days.filter((d) => {
+    if (state.dayFilter === 'absent') return d.kind === 'absent';
+    if (state.dayFilter === 'late') return d.lateMin > 0;
+    if (state.dayFilter === 'leave') return d.kind === 'leave';
+    if (state.dayFilter === 'money') return d.deduction > 0 || d.overtimePay > 0;
+    return true;
+  }).map((d) => `
+    <tr class="row-${d.kind}">
+      <td class="date">${d.day}/${s.month.split('-')[1]}</td>
+      <td>${esc(WEEKDAYS_SHORT[d.dow])}</td>
+      <td>${d.inM !== null ? fmtTime(d.inM) : '—'}</td>
+      <td>${d.outM !== null ? fmtTime(d.outM) : '—'}</td>
+      <td>${d.hours ? d.hours.toFixed(2) : '—'}</td>
+      <td>${d.lateMin ? `<span class="badge warn">${num(d.lateMin)} د</span>` : '—'}</td>
+      <td>${d.otMin ? `<span class="badge ok">${num(d.otMin)} د</span>` : '—'}</td>
+      <td><span class="status st-${d.kind}">${esc(d.status)}</span></td>
+      <td class="neg">${d.deduction ? money(d.deduction) : '—'}</td>
+      <td class="pos">${d.overtimePay ? money(d.overtimePay) : '—'}</td>
+      <td class="note">${esc(d.note)}</td>
+    </tr>`).join('');
+
+  const leaveRows = Object.entries(m.leaveDays || {}).map(([type, count]) => `
+    <tr><td>${esc(type)}</td><td>${num(count)}</td>
+    <td>${LEAVE_TYPES.find((t) => t.name === type)?.paid === false ? 'بيتخصم' : 'بدون خصم'}</td></tr>`).join('');
+
+  return `
+  <button class="back" id="backHome">← رجوع للبحث</button>
+  <section class="emp-head">
+    <div>
+      <h2>${esc(emp.name)}</h2>
+      <p class="sub">${esc(emp.start)} → ${esc(emp.end)} · سماحية ${num(emp.graceMin)} دقيقة · راتب ${money(emp.salary)}</p>
+    </div>
+    <div class="rates">
+      <span>قيمة اليوم <b>${money(dailyRate)}</b></span>
+      <span>قيمة الدقيقة <b>${money(minuteRate)}</b></span>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="kpi"><span>أيام حضور</span><b>${num(m.presentDays)}</b></div>
+    <div class="kpi bad"><span>أيام غياب</span><b>${num(m.absentDays)}</b></div>
+    <div class="kpi"><span>إجازات</span><b>${num(Object.values(m.leaveDays || {}).reduce((a, b) => a + b, 0))}</b></div>
+    <div class="kpi warn"><span>دقايق تأخير</span><b>${num(m.lateMin)}</b></div>
+    <div class="kpi ok"><span>دقايق إضافي</span><b>${num(m.otMin)}</b></div>
+    <div class="kpi bad"><span>إجمالي الخصم</span><b>${money(m.totalDeduction)}</b></div>
+    <div class="kpi ok"><span>فلوس الإضافي</span><b>${money(m.overtimePay)}</b></div>
+    <div class="kpi net"><span>الصافي</span><b>${money(m.net)}</b></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h3>الأيام بالتاريخ — ${esc(monthLabelAr(s.month))}</h3>
+      <div class="chips">
+        ${filters.map(([k, label]) => `<button class="chip ${state.dayFilter === k ? 'on' : ''}" data-filter="${k}">${label}</button>`).join('')}
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="grid days">
+        <thead><tr>
+          <th>التاريخ</th><th>اليوم</th><th>الحضور</th><th>الانصراف</th><th>الساعات</th>
+          <th>تأخير</th><th>إضافي</th><th>الحالة</th><th>خصم اليوم</th><th>إضافي اليوم</th><th>ملاحظات</th>
+        </tr></thead>
+        <tbody>${rows || '<tr><td colspan="11" class="empty">مفيش أيام مطابقة للفلتر ده.</td></tr>'}</tbody>
+      </table>
+    </div>
+  </section>
+
+  ${leaveRows ? `
+  <section class="card">
+    <div class="card-head"><h3>الإجازات في الشهر</h3></div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>النوع</th><th>عدد الأيام</th><th>الخصم</th></tr></thead>
+        <tbody>${leaveRows}</tbody>
+      </table>
+    </div>
+  </section>` : ''}
+
+  <section class="calc-note">
+    <h4>الحساب بالتفصيل</h4>
+    <p>قيمة اليوم = الراتب ÷ ${num(s.daysInMonth)} = <b>${money(dailyRate)}</b></p>
+    <p>قيمة الدقيقة = قيمة اليوم ÷ (${num(s.hoursPerDay)} ساعة × 60) = <b>${money(minuteRate)}</b></p>
+    <p>خصم التأخير = دقايق التأخير × قيمة الدقيقة · خصم الغياب = قيمة اليوم · الإضافي = الدقايق × قيمة الدقيقة × ${num(s.overtimeMultiplier)}</p>
+    <p>الصافي = الراتب − الخصومات + الإضافي = <b>${money(m.net)}</b></p>
+  </section>`;
+}
+
+function renderMonth() {
+  return renderMonthTable() + `
+  <section class="card">
+    <div class="card-head"><h3>كل البصمات المسجلة</h3><small>${num(state.data.punches.length)} بصمة</small></div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>التاريخ</th><th>الموظف</th><th>الحضور</th><th>الانصراف</th><th>ملاحظات</th></tr></thead>
+        <tbody>
+          ${state.data.punches.slice().sort((a, b) => a.date.localeCompare(b.date)).map((p) => {
+            const emp = state.data.employees.find((e) => e.id === p.employeeId);
+            return `<tr><td>${esc(p.date)}</td><td>${esc(emp ? emp.name : '—')}</td><td>${esc(p.in)}</td><td>${esc(p.out)}</td><td class="note">${esc(p.note)}</td></tr>`;
+          }).join('') || '<tr><td colspan="5" class="empty">مفيش بصمات.</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+function renderData() {
+  return `
+  <section class="card">
+    <div class="card-head"><h3>الموظفين ومواعيدهم</h3><small>الراتب بالشهر، والسماحية بالدقايق</small></div>
+    <div class="table-wrap">
+      <table class="grid edit">
+        <thead><tr><th>الاسم</th><th>الحضور</th><th>الانصراف</th><th>الراتب</th><th>سماحية (د)</th><th></th></tr></thead>
+        <tbody>
+          ${state.data.employees.map((e) => `
+            <tr data-row="${esc(e.id)}">
+              <td><input data-f="name" value="${esc(e.name)}"></td>
+              <td><input data-f="start" value="${esc(e.start)}" placeholder="09:00"></td>
+              <td><input data-f="end" value="${esc(e.end)}" placeholder="17:00"></td>
+              <td><input data-f="salary" type="number" step="1" value="${esc(e.salary)}"></td>
+              <td><input data-f="graceMin" type="number" step="1" value="${esc(e.graceMin)}"></td>
+              <td><button class="link danger" data-del-emp="${esc(e.id)}">امسح</button></td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="row-actions">
+      <button class="btn" id="addEmp">+ ضيف موظف</button>
+      <button class="btn primary" id="saveEmps">حفظ التعديلات</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>لزق بصمات</h3><small>سطر لكل بصمة</small></div>
+    <p class="hint">الترتيب: <b>التاريخ، الاسم، الحضور، الانصراف</b> — بفاصلة أو Tab. مثال:<br>
+    <code>2026-12-09, أحمد علي, 09:02, 17:10</code></p>
+    <textarea id="punchPaste" rows="5" placeholder="2026-12-09, أحمد علي, 09:02, 17:10"></textarea>
+    <div class="row-actions">
+      <button class="btn primary" id="importPunches">ضيف البصمات</button>
+      <span id="pasteResult" class="hint"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>الملف والنسخ</h3></div>
+    <div class="row-actions">
+      <button class="btn" id="exportJson">تصدير JSON</button>
+      <label class="btn file">استيراد JSON<input type="file" id="importJson" accept=".json,application/json" hidden></label>
+      <button class="btn" id="archiveNow">احفظ نسخة كاملة</button>
+      <button class="btn danger" id="resetSeed">رجوع لبيانات المثال</button>
+    </div>
+    <p class="hint">الاستيراد بيستبدل كل البيانات الحالية. النسخ المحفوظة بتظهر في «الشيتات».</p>
+  </section>`;
+}
+
+function renderSheets() {
+  const sheets = store.listSheets();
+  const daily = sheets.filter((x) => x.kind === 'daily');
+  const snaps = sheets.filter((x) => x.kind !== 'daily');
+  const preview = state.sheetPreview;
+
+  const row = (a) => `
+    <div class="archive-item">
+      <div class="a-main">
+        <strong>${esc(a.name)}</strong>
+        <small>${esc(fmtDateTime(a.savedAt))} · ${a.rows ? num(a.rows) + ' سطر' : 'نسخة كاملة'}</small>
+      </div>
+      <div class="a-actions">
+        <button class="btn small" data-open-sheet="${esc(a.id)}">افتح</button>
+        <button class="btn small" data-download-sheet="${esc(a.id)}">تحميل CSV</button>
+        <button class="link danger" data-del-sheet="${esc(a.id)}">امسح</button>
+      </div>
+    </div>`;
+
+  return `
+  <section class="card">
+    <div class="card-head">
+      <h3>شيتات الأيام</h3>
+      <small>${daily.length ? num(daily.length) + ' شيت' : 'مفيش شيتات لسه'} · ${esc(store.label)}</small>
+    </div>
+    <p class="hint">كل يوم بيتقفل، الموقع بيعمل شيت اليوم لوحده ويرفعه على التخزين. الشيت اللي هنا جاهز تفتحه أو تحمّله.</p>
+    ${daily.length ? `<div class="archive-list">${daily.map(row).join('')}</div>`
+      : '<p class="empty">لسه مفيش شيتات. أي يوم لحد «آخر يوم محسوب» بيتعمل شيت له لوحده.</p>'}
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h3>نسخ كاملة محفوظة</h3><small>${snaps.length ? num(snaps.length) : 'مفيش'}</small></div>
+    ${snaps.length ? `<div class="archive-list">${snaps.map(row).join('')}</div>`
+      : '<p class="empty">من صفحة «البيانات» اضغط «احفظ نسخة كاملة».</p>'}
+  </section>
+
+  ${preview ? renderSheetPreview(preview) : ''}`;
+}
+
+function renderSheetPreview(sheet) {
+  if (sheet.kind === 'snapshot') {
+    const d = normalizeData(sheet.data);
+    const sums = allEmployeesMonth(d);
+    return `
+    <section class="card highlight">
+      <div class="card-head">
+        <h3>${esc(sheet.name)}</h3>
+        <small>${esc(monthLabelAr(d.settings.month))} — معاينة</small>
+      </div>
+      <div class="table-wrap">
+        <table class="grid">
+          <thead><tr><th>الموظف</th><th>حضور</th><th>غياب</th><th>تأخير</th><th>خصومات</th><th>الصافي</th></tr></thead>
+          <tbody>${sums.map((m) => `<tr>
+            <td class="name">${esc(m.employee.name)}</td>
+            <td>${num(m.presentDays)}</td>
+            <td>${num(m.absentDays)}</td>
+            <td>${m.lateMin ? fmtDuration(m.lateMin) : '—'}</td>
+            <td class="neg">${money(m.totalDeduction)}</td>
+            <td class="net">${money(m.net)}</td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <div class="row-actions">
+        <button class="btn primary" data-restore-sheet="${esc(sheet.id)}">استخدم البيانات دي</button>
+        <button class="btn" id="closeSheet">اقفل المعاينة</button>
+      </div>
+    </section>`;
+  }
+
+  return `
+  <section class="card highlight">
+    <div class="card-head">
+      <h3>${esc(sheet.name)}</h3>
+      <small>${num(sheet.rows.length)} موظف</small>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr>
+          <th>الموظف</th><th>الحضور</th><th>الانصراف</th><th>الساعات</th>
+          <th>تأخير</th><th>إضافي</th><th>الحالة</th><th>خصم اليوم</th><th>إضافي اليوم</th><th>الصافي</th>
+        </tr></thead>
+        <tbody>${sheet.rows.map((r) => `<tr>
+          <td class="name">${esc(r.name)}</td>
+          <td>${esc(r.in || '—')}</td>
+          <td>${esc(r.out || '—')}</td>
+          <td>${r.hours ? r.hours.toFixed(2) : '—'}</td>
+          <td>${r.lateMin ? num(r.lateMin) + ' د' : '—'}</td>
+          <td>${r.otMin ? num(r.otMin) + ' د' : '—'}</td>
+          <td><span class="status st-${r.status === 'غياب' ? 'absent' : (r.in ? 'present' : 'leave')}">${esc(r.status)}</span></td>
+          <td class="neg">${r.deduction ? money(r.deduction) : '—'}</td>
+          <td class="pos">${r.overtimePay ? money(r.overtimePay) : '—'}</td>
+          <td class="net">${money(r.net)}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>
+    <div class="row-actions">
+      <button class="btn" data-download-sheet="${esc(sheet.id)}">تحميل CSV</button>
+      <button class="btn" id="closeSheet">اقفل المعاينة</button>
+    </div>
+  </section>`;
+}
+
+function renderSettings() {
+  const s = state.data.settings;
+  const weekendNames = WEEKDAYS_AR.map((n, i) =>
+    `<label class="check"><input type="checkbox" data-weekend="${i}" ${s.weekend.includes(i) ? 'checked' : ''}> ${esc(n)}</label>`).join('');
+  return `
+  <section class="card">
+    <div class="card-head"><h3>إعدادات الحساب</h3></div>
+    <div class="form-grid">
+      <label>الشهر<input type="month" id="setMonth" value="${esc(s.month)}"></label>
+      <label>أيام الشهر (لقيمة اليوم)<input type="number" id="setDays" value="${esc(s.daysInMonth)}" min="1" max="31"></label>
+      <label>ساعات العمل في اليوم<input type="number" id="setHours" value="${esc(s.hoursPerDay)}" min="1" max="24"></label>
+      <label>معامل الإضافي<input type="number" id="setOt" value="${esc(s.overtimeMultiplier)}" step="0.25" min="0"></label>
+      <label>آخر يوم محسوب<input type="number" id="setLast" value="${esc(s.lastComputedDay)}" min="1" max="31"></label>
+    </div>
+    <p class="hint">آخر يوم محسوب: الأيام اللي بعده بتتكتب «لسه» ومش بتتحسب غياب. في آخر الشهر بدّلها لآخر يوم.</p>
+    <div class="form-grid weekend">${weekendNames}</div>
+    <div class="row-actions"><button class="btn primary" id="saveSettings">حفظ الإعدادات</button></div>
+  </section>`;
+}
+
+/* ---------------------------------------------------------------- events */
+
+document.getElementById('tabs').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-view]');
+  if (!btn) return;
+  state.view = btn.dataset.view;
+  state.query = '';
+  state.sheetPreview = null;
+  render();
+});
+
+window.addEventListener('hashchange', () => { parseHash(); render(); });
+
+app.addEventListener('input', (ev) => {
+  if (ev.target.id === 'searchInput') {
+    state.query = ev.target.value;
+    const pos = ev.target.selectionStart;
+    render();
+    const again = document.getElementById('searchInput');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  }
+});
+
+app.addEventListener('click', (ev) => {
+  const empBtn = ev.target.closest('[data-emp]');
+  if (empBtn) {
+    state.empId = empBtn.dataset.emp;
+    state.view = 'employee';
+    state.dayFilter = 'all';
+    render();
+    return;
+  }
+  if (ev.target.id === 'backHome') { state.view = 'home'; state.query = ''; render(); return; }
+
+  const chip = ev.target.closest('[data-filter]');
+  if (chip) { state.dayFilter = chip.dataset.filter; render(); return; }
+
+  const del = ev.target.closest('[data-del-emp]');
+  if (del) {
+    const id = del.dataset.delEmp;
+    state.data.employees = state.data.employees.filter((e) => e.id !== id);
+    state.data.punches = state.data.punches.filter((p) => p.employeeId !== id);
+    state.data.leaves = state.data.leaves.filter((l) => l.employeeId !== id);
+    persist(); syncDailySheets(); render(); toast('الموظف اتمسح');
+    return;
+  }
+
+  if (ev.target.id === 'addEmp') {
+    state.data.employees.push({ id: 'e' + Date.now().toString(36), name: 'موظف جديد', start: '09:00', end: '17:00', salary: 5000, graceMin: 0 });
+    persist(); render(); return;
+  }
+
+  if (ev.target.id === 'saveEmps') {
+    app.querySelectorAll('tr[data-row]').forEach((tr) => {
+      const emp = state.data.employees.find((e) => e.id === tr.dataset.row);
+      if (!emp) return;
+      tr.querySelectorAll('input[data-f]').forEach((inp) => {
+        const f = inp.dataset.f;
+        emp[f] = (f === 'salary' || f === 'graceMin') ? Number(inp.value) || 0 : inp.value.trim();
+      });
+    });
+    persist(); syncDailySheets(); render(); toast('اتحفظ');
+    return;
+  }
+
+  if (ev.target.id === 'importPunches') {
+    const res = importPunchText(document.getElementById('punchPaste').value);
+    document.getElementById('pasteResult').textContent = res.message;
+    if (res.added) { persist(); const r = syncDailySheets(); render(); toast(res.message + (r.updated ? ' — وشيت اليوم اتحدّث' : '')); }
+    return;
+  }
+
+  if (ev.target.id === 'exportJson') {
+    downloadText(`attendance-${state.data.settings.month}.json`, JSON.stringify(state.data, null, 2), 'application/json');
+    return;
+  }
+
+  if (ev.target.id === 'archiveNow') {
+    const sheet = store.saveSheet({
+      kind: 'snapshot',
+      name: `نسخة ${monthLabelAr(state.data.settings.month)} — ${fmtDate(new Date())}`,
+      date: state.data.settings.month + '-01',
+      data: clone(state.data)
+    });
+    state.sheetPreview = null;
+    state.view = 'sheets';
+    render();
+    toast('اتحفظت نسخة كاملة');
+    return;
+  }
+
+  if (ev.target.id === 'resetSeed') {
+    state.data = clone(seedData);
+    persist();
+    syncDailySheets();
+    render();
+    toast('رجعت لبيانات المثال');
+    return;
+  }
+
+  const openS = ev.target.closest('[data-open-sheet]');
+  if (openS) {
+    state.sheetPreview = store.getSheet(openS.dataset.openSheet);
+    render();
+    return;
+  }
+
+  const dl = ev.target.closest('[data-download-sheet]');
+  if (dl) {
+    const sheet = store.getSheet(dl.dataset.downloadSheet);
+    if (sheet) downloadText(`${sheet.id}.csv`, sheetToCsv(sheet));
+    return;
+  }
+
+  const delS = ev.target.closest('[data-del-sheet]');
+  if (delS) {
+    store.removeSheet(delS.dataset.delSheet);
+    state.sheetPreview = null;
+    render(); toast('الشيت اتمسح');
+    return;
+  }
+
+  const restore = ev.target.closest('[data-restore-sheet]');
+  if (restore) {
+    const sheet = store.getSheet(restore.dataset.restoreSheet);
+    if (sheet && sheet.data) {
+      state.data = normalizeData(sheet.data);
+      persist();
+      state.sheetPreview = null;
+      state.view = 'home';
+      render();
+      toast('البيانات اتحمّلت');
+    }
+    return;
+  }
+
+  if (ev.target.id === 'closeSheet') { state.sheetPreview = null; render(); return; }
+
+  if (ev.target.id === 'saveSettings') {
+    const s = state.data.settings;
+    const month = document.getElementById('setMonth').value;
+    if (/^\d{4}-\d{2}$/.test(month)) s.month = month;
+    s.daysInMonth = Number(document.getElementById('setDays').value) || 30;
+    s.hoursPerDay = Number(document.getElementById('setHours').value) || 8;
+    s.overtimeMultiplier = Number(document.getElementById('setOt').value) || 1;
+    s.lastComputedDay = Number(document.getElementById('setLast').value) || daysInMonthOf(s.month);
+    s.weekend = [...app.querySelectorAll('[data-weekend]')].filter((c) => c.checked).map((c) => Number(c.dataset.weekend));
+    persist();
+    const r = syncDailySheets();
+    render();
+    toast(`الإعدادات اتحفظت${r.created ? ` — ${r.created} شيت يوم جديد` : ''}`);
+    return;
+  }
+});
+
+app.addEventListener('change', (ev) => {
+  if (ev.target.id === 'importJson') {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (!parsed || !Array.isArray(parsed.employees)) throw new Error('الملف مش فيه قايمة موظفين');
+        state.data = normalizeData(parsed);
+        persist();
+        syncDailySheets();
+        state.view = 'home';
+        render();
+        toast('البيانات اتحمّلت من الملف');
+      } catch (err) {
+        toast('الملف مش مفهوم: ' + err.message);
+      }
+    };
+    reader.readAsText(file);
+  }
+});
+
+/* ---------------------------------------------------------------- paste */
+
+function importPunchText(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { added: 0, message: 'مفيش سطور.' };
+  const byName = new Map(state.data.employees.map((e) => [e.name.trim(), e]));
+  const added = [];
+  const problems = [];
+
+  lines.forEach((line, idx) => {
+    const parts = line.split(/\t|,|;/).map((p) => p.trim());
+    if (parts.length < 2) { problems.push(`سطر ${idx + 1}: ناقص`); return; }
+    const [dateRaw, nameRaw, inRaw, outRaw] = parts;
+    const date = normalizeDate(dateRaw);
+    if (!date) { problems.push(`سطر ${idx + 1}: التاريخ «${dateRaw}» مش مفهوم`); return; }
+    const emp = byName.get(nameRaw) || findEmployeeByName(state.data, nameRaw)[0];
+    if (!emp) { problems.push(`سطر ${idx + 1}: «${nameRaw}» مش في قايمة الموظفين`); return; }
+    const inT = inRaw ? parseTime(inRaw) : null;
+    const outT = outRaw ? parseTime(outRaw) : null;
+    if (inRaw && inT === null) { problems.push(`سطر ${idx + 1}: وقت الحضور «${inRaw}» مش مفهوم`); return; }
+    if (outRaw && outT === null) { problems.push(`سطر ${idx + 1}: وقت الانصراف «${outRaw}» مش مفهوم`); return; }
+    const rec = { employeeId: emp.id, date, in: inT !== null ? fmtTime(inT) : '', out: outT !== null ? fmtTime(outT) : '', note: '' };
+    const at = state.data.punches.findIndex((p) => p.employeeId === emp.id && p.date === date);
+    if (at >= 0) state.data.punches[at] = rec; else state.data.punches.push(rec);
+    added.push(emp.name);
+  });
+
+  let message = added.length ? `اتضاف ${added.length} بصمة` : 'مافيش حاجة اتضافت';
+  if (problems.length) message += ` — ${problems.length} سطر فيه مشكلة: ${problems.slice(0, 3).join(' · ')}`;
+  return { added: added.length, message };
+}
+
+function normalizeDate(raw) {
+  const s = String(raw || '').trim();
+  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) return `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+  return null;
+}
+
+/* ---------------------------------------------------------------- boot */
+
+function boot() {
+  const saved = store.loadData();
+  state.data = normalizeData(saved);
+  if (!saved) persist();
+  syncDailySheets();
+  parseHash();
+  render();
+}
+
+boot();
