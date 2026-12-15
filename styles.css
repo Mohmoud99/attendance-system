@@ -351,3 +351,40 @@ textarea { resize: vertical; }
 .cal-cell i { position: absolute; bottom: 2px; font-size: 9px; font-style: normal; }
 .cal-legend { margin-top: 8px; }
 .leave-kpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+
+/* ---------------------------------------------------------- لوحة الأرقام */
+.rank { display: grid; gap: 10px; }
+.rank-row { display: grid; grid-template-columns: minmax(90px, 150px) 1fr auto; align-items: center; gap: 10px; font-size: 14px; }
+.rank-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar { display: block; height: 10px; background: #eef1f6; border-radius: 999px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--brand-2); border-radius: 999px; }
+.bar.warn i { background: #d99a00; }
+.bar.bad i { background: #c0392b; }
+.bar.ok i { background: var(--ok); }
+
+/* ---------------------------------------------------------- كشف المرتب */
+.print-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.payslip { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px; }
+.ps-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 16px; flex-wrap: wrap;
+  border-bottom: 2px solid var(--line); padding-bottom: 12px; margin-bottom: 14px;
+}
+.ps-head h2 { font-size: 20px; color: var(--brand); }
+.ps-head .sub { color: var(--muted); font-size: 13px; }
+.ps-emp { display: flex; flex-direction: column; text-align: left; }
+.ps-emp strong { font-size: 17px; }
+.ps-emp small { color: var(--muted); font-size: 12.5px; }
+.ps-table { font-size: 12.5px; }
+.ps-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.ps-box { background: #f6f8fc; border-radius: 10px; padding: 12px 14px; font-size: 13.5px; }
+.ps-box h4 { color: var(--brand); margin-bottom: 6px; }
+.ps-net { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; font-size: 15px; }
+.ps-foot { display: flex; justify-content: space-between; gap: 20px; margin-top: 26px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+
+@media print {
+  .print-bar { display: none !important; }
+  .payslip { box-shadow: none; padding: 0; }
+  .ps-table { font-size: 11px; }
+  .ps-summary { grid-template-columns: 1fr 1fr; }
+}
