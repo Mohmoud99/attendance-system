@@ -235,3 +235,44 @@ export function findEmployeeByName(data, query) {
   if (!q) return [];
   return data.employees.filter((e) => norm(e.name).includes(q));
 }
+
+// رصيد الإجازات في سنة معيّنة: المستحق من بيانات الموظف، والمستخدم من الإجازات المسجلة.
+// «بدون أجر» و«مرضية» بيتحسبوا لوحدهم لأنهم مش من الرصيد السنوي/العارض.
+// لو الموظف بصم في اليوم ده، الإجازة مش بتتحسب: الحضور بيغلب،
+// وإلا كان اليوم هيتحسب إجازة في الرصيد ومش بيتخصم في المرتب — تناقض.
+export function hasPunchOn(data, employeeId, date) {
+  return data.punches.some((p) => p.employeeId === employeeId && p.date === date && parseTime(p.in) !== null);
+}
+
+export function isInertLeave(data, leave) {
+  return hasPunchOn(data, leave.employeeId, leave.date);
+}
+
+export function leaveBalance(emp, data, year) {
+  const counts = {};
+  for (const l of data.leaves) {
+    if (l.employeeId !== emp.id) continue;
+    if (Number(String(l.date).slice(0, 4)) !== Number(year)) continue;
+    if (isInertLeave(data, l)) continue;
+    counts[l.type] = (counts[l.type] || 0) + 1;
+  }
+  const pack = (entitled, used) => ({
+    entitled: Number(entitled) || 0,
+    used,
+    remaining: (Number(entitled) || 0) - used
+  });
+  return {
+    year: Number(year),
+    annual: pack(emp.annualDays, counts['سنوية'] || 0),
+    casual: pack(emp.casualDays, counts['عارضة'] || 0),
+    sick: counts['مرضية'] || 0,
+    unpaid: counts['بدون أجر'] || 0
+  };
+}
+
+// ترتيب أيام الأسبوع في التقويم: السبت أول الأسبوع.
+export const WEEK_ORDER = [6, 0, 1, 2, 3, 4, 5];
+
+export function calendarOffset(isoFirstDay) {
+  return (weekdayOf(isoFirstDay) + 1) % 7;
+}
