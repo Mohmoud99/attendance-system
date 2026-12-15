@@ -3,12 +3,14 @@
 
 export const seedData = {
   settings: {
+    companyName: 'شركتي',
     month: '2026-12',
     daysInMonth: 30,
     hoursPerDay: 8,
     overtimeMultiplier: 1,
     weekend: [5],          // 5 = الجمعة
-    lastComputedDay: 8     // آخر يوم محسوب؛ الأيام اللي بعده بتتكتب «لسه» ومش غياب
+    lastComputedDay: 8,    // آخر يوم محسوب؛ الأيام اللي بعده بتتكتب «لسه» ومش غياب
+    carryCap: 6            // أقصى أيام إجازة تتُرحّل من سنة لسنة
   },
   employees: [
     { id: 'e1', name: 'أحمد علي',   start: '09:00', end: '17:00', salary: 6000, graceMin: 0, annualDays: 21, casualDays: 7 },
