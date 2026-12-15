@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>نظام البصمة والمرتبات</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">ب</span>
+    <div class="brand-text">
+      <h1>نظام البصمة والمرتبات</h1>
+      <p id="monthLabel" class="sub">—</p>
+    </div>
+  </div>
+  <nav id="tabs" class="tabs">
+    <button data-view="home" class="active">البحث</button>
+    <button data-view="month">الشهر</button>
+    <button data-view="data">البيانات</button>
+    <button data-view="sheets">الشيتات</button>
+    <button data-view="settings">الإعدادات</button>
+  </nav>
+</header>
+
+<main id="app"></main>
+
+<footer class="foot">
+  <span>الحساب: التأخير والإضافي على مواعيد كل موظف لوحده، والغياب بيتلغي لو فيه إجازة مسجلة في نفس اليوم.</span>
+</footer>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
