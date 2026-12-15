@@ -1,0 +1,23 @@
+rules_version = '2';
+
+// قواعد أمان Firestore لأرشيف شيتات البصمة.
+// الفكرة: مفيش أي قراءة أو كتابة إلا لحساب واحد بعينه — حساب الأرشيف بتاع صاحب النظام،
+// لأن الشيتات فيها مرتبات وخصومات الموظفين.
+//
+// تشغيلها: Firebase Console ← Firestore Database ← Rules ← الصق الكلام ده ← Publish.
+// غيّر الإيميل لو حساب الأرشيف بإيميل تاني.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /sheets/{sheetId} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email == 'mohmoud123456789a@gmail.com';
+    }
+
+    // أي collection تانية مقفولة تماماً.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
