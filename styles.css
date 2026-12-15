@@ -397,3 +397,9 @@ textarea { resize: vertical; }
 .table-wrap.preview tr.head-row { background: #eef4fb; font-weight: 600; }
 .machine-result { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
 .machine-result p { margin-bottom: 8px; font-size: 14px; }
+
+/* ---------------------------------------------------------- فلتر الإجازات */
+table.grid th.hl, table.grid td.hl { background: #eaf2fb; }
+table.grid th.hl { color: var(--brand); }
+table.grid td.hl { font-weight: 600; }
+.kpi small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
