@@ -39,6 +39,10 @@ export function createFirestoreClient(config = firebaseConfig) {
 
   function authMessage(data) {
     const code = (data && data.error && data.error.message) || '';
+    const lower = String(code).toLowerCase();
+    if (lower.includes('permission denied') || lower.includes('referer')) {
+      return 'الدومين اللي فاتح منه الموقع مش مسموح في قيود مفتاح Firebase. ضيفه في Google Cloud ← APIs & Services ← Credentials ← قيود المفتاح، أو افتح الموقع من mohmoud99.github.io.';
+    }
     if (code.includes('INVALID_LOGIN_CREDENTIALS') || code.includes('INVALID_PASSWORD') || code.includes('EMAIL_NOT_FOUND')) {
       return 'الإيميل أو الباسورد مش مظبوط.';
     }
